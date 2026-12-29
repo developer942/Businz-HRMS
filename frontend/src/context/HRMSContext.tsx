@@ -14865,7 +14865,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             reason: l.reason || '',
             status: l.status || 'Pending',
             appliedDate: l.applied_date || l.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
-            approvedBy: l.approved_by || (l.status === 'Approved' ? 'Velmurugan R (CEO)' : l.status === 'Rejected' ? 'Pavithra R (HR Manager)' : undefined),
+            approvedBy: typeof l.approved_by === 'string' && l.approved_by.trim() ? l.approved_by.trim() : undefined,
             approvedAt: l.approved_at || (l.status !== 'Pending' ? (l.updated_at || l.created_at) : undefined),
             comment: l.comment,
             sandwichDetails: effectiveSandwichCalc,

@@ -15,14 +15,102 @@ const SECRET_SETTING_KEYS = new Set([
   'ai_gemini_config',
 ]);
 
+const PRIVILEGED_ONLY_SETTING_KEYS = new Set([
+  'employee_profiles_data',
+  'rbac_roles_data',
+  'candidates_data',
+  'data_deletion_requests_data',
+]);
+
 const SECRET_SETTING_PREFIXES = [
   'smtp_config:',
   'smtp_config_',
+  'sms_otp_config:',
+  'sms_otp_config_',
   'whatsapp_integration_',
   'whatsapp_integration:',
   'gemini_ai_config:',
   'ai_gemini_config:',
+  'meta_ads_config:',
+  'meta_ads_config_',
+  'accounting_config:',
+  'accounting_config_',
+  'biometrics_config:',
+  'biometrics_config_',
 ];
+
+export const STANDARD_EMPLOYEE_WRITABLE_SETTINGS = new Set([
+  'shared_notifications_data',
+  'shift_requests_vps_data',
+  'shift_requests_data',
+  'loan_records_data',
+  'leave_requests_data',
+  'face_logs_data',
+]);
+
+const SENSITIVE_COLLEAGUE_KEY_RE =
+  /aadha+r|bank|account_?num|ifsc|salary|ctc|allowance|pan_?num|^pan$|uan|pf_?num|esi_?num|with_?pf|payroll_?elig|password|secret|token|document|kyc|identity|_versionHistory|last_?drawn|emergency_?contact|address|pincode|dob|personal_?email/i;
+
+function scrubSensitiveEmployeeFieldsDeep(value: unknown, depth = 0): any {
+  if (depth > 8 || value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubSensitiveEmployeeFieldsDeep(item, depth + 1));
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value as Record<string, any>)) {
+    if (SENSITIVE_COLLEAGUE_KEY_RE.test(k)) continue;
+    out[k] = scrubSensitiveEmployeeFieldsDeep(v, depth + 1);
+  }
+  return out;
+}
+
+function isEmployeeRowSelf(row: Record<string, any>, caller?: WorkspaceCaller): boolean {
+  if (!caller || !row || typeof row !== 'object') return false;
+  const callerId = String(caller.id || '').trim().toLowerCase();
+  const callerCode = String(caller.employeeId || '').trim().toLowerCase();
+  const callerEmail = String(caller.email || '').trim().toLowerCase();
+  const rowId = String(row.id || '').trim().toLowerCase();
+  const rowCode = String(row.employee_id || row.employeeId || '').trim().toLowerCase();
+  const rowEmail = String(row.email || '').trim().toLowerCase();
+  return Boolean(
+    (callerId && rowId && callerId === rowId) ||
+    (callerCode && rowCode && callerCode === rowCode) ||
+    (callerEmail && rowEmail && callerEmail === rowEmail)
+  );
+}
+
+function redactColleagueEmployeeRow(row: Record<string, any>, caller?: WorkspaceCaller): Record<string, any> {
+  if (!caller || caller.isPrivileged || isEmployeeRowSelf(row, caller)) {
+    return row;
+  }
+  const safeCopy = scrubSensitiveEmployeeFieldsDeep(row) as Record<string, any>;
+  delete safeCopy.phone;
+  delete safeCopy.mobile;
+  delete safeCopy.marital_status;
+  delete safeCopy.highest_qualification;
+  delete safeCopy.degree_name;
+  delete safeCopy.specialization;
+  delete safeCopy.university;
+  delete safeCopy.year_of_passing;
+  delete safeCopy.grade_percentage;
+  delete safeCopy.experience_profile;
+  delete safeCopy.total_experience;
+  delete safeCopy.previous_company;
+  delete safeCopy.previous_designation;
+  delete safeCopy.previous_department;
+  delete safeCopy.employment_start_date;
+  delete safeCopy.employment_end_date;
+  delete safeCopy.previous_company_location;
+  if (safeCopy.profile_data && typeof safeCopy.profile_data === 'object') {
+    delete safeCopy.profile_data.phone;
+    delete safeCopy.profile_data.mobile;
+    delete safeCopy.profile_data.experienceDetails;
+    delete safeCopy.profile_data.systemAccess;
+  }
+  return safeCopy;
+}
 
 const CORE_EXCLUDED_SETTINGS = [
   'face_logs_data',
@@ -61,7 +149,7 @@ const EMPLOYEE_WRITABLE_COLUMNS = new Set([
 ]);
 
 const EMPLOYEE_SELF_UPDATE_COLUMNS = new Set([
-  'must_change_password', 'phone', 'address', 'address_line1', 'address_line2',
+  'phone', 'address', 'address_line1', 'address_line2',
   'city', 'state', 'country', 'pincode', 'avatar_url', 'profile_data',
 ]);
 
@@ -304,7 +392,7 @@ export class WorkspaceRepository {
   // --------------------------------------------------------------------------
   // EMPLOYEES
   // --------------------------------------------------------------------------
-  async getEmployees(companyId: string): Promise<any[]> {
+  async getEmployees(companyId: string, caller?: WorkspaceCaller): Promise<any[]> {
     const res = await query<any>(
       `SELECT e.*,
               d.id AS dept_rel_id,
@@ -324,7 +412,7 @@ export class WorkspaceRepository {
       delete clean.dept_rel_id;
       delete clean.dept_rel_name;
       delete clean.dept_rel_code;
-      return { ...clean, departments: dept };
+      return redactColleagueEmployeeRow({ ...clean, departments: dept }, caller);
     });
   }
 
@@ -462,6 +550,31 @@ export class WorkspaceRepository {
       patch[k] = v;
     }
 
+    if (!isPrivileged && patch.profile_data && typeof patch.profile_data === 'object') {
+      const sanitizedProfile = scrubSensitiveEmployeeFieldsDeep(patch.profile_data) as Record<string, any>;
+      delete sanitizedProfile.systemAccess;
+      delete sanitizedProfile.role;
+      delete sanitizedProfile.status;
+      delete sanitizedProfile.accountStatus;
+      delete sanitizedProfile.employeeId;
+      delete sanitizedProfile.email;
+
+      // Preserve existing server-side profile_data (including HR-managed salary/bank/KYC/systemAccess)
+      // while merging only safe non-sensitive self-service edits on top.
+      const prevRes = await query<{ profile_data: any }>(
+        `SELECT profile_data FROM public.employees WHERE id = $1::uuid AND company_id = $2 LIMIT 1`,
+        [existing.id, companyId]
+      );
+      const prevProfile =
+        prevRes.rows[0]?.profile_data && typeof prevRes.rows[0].profile_data === 'object'
+          ? prevRes.rows[0].profile_data
+          : {};
+      patch.profile_data = {
+        ...prevProfile,
+        ...sanitizedProfile,
+      };
+    }
+
     if (isPrivileged && (patch.department_id !== undefined || patch.department !== undefined)) {
       patch.department_id = (await this.resolveDepartmentId(companyId, patch.department, patch.department_id, false)) || null;
     }
@@ -545,7 +658,7 @@ export class WorkspaceRepository {
   // --------------------------------------------------------------------------
   async getCompanySetting(companyId: string, key: string, caller?: WorkspaceCaller): Promise<any | null> {
     if (isSecretSettingKey(key)) return null;
-    if (caller && !caller.isPrivileged && (key === 'employee_profiles_data' || key === 'rbac_roles_data')) {
+    if (caller && !caller.isPrivileged && PRIVILEGED_ONLY_SETTING_KEYS.has(key)) {
       return null;
     }
     const res = await query<{ setting_val: any }>(
@@ -558,17 +671,106 @@ export class WorkspaceRepository {
     return filterSettingValueForCaller(key, val, caller);
   }
 
-  async saveCompanySetting(companyId: string, key: string, val: any): Promise<boolean> {
+  async saveCompanySetting(companyId: string, key: string, val: any, caller?: WorkspaceCaller): Promise<boolean> {
     if (isSecretSettingKey(key)) return false;
     if ((key === 'company_info' || key.startsWith('company_info_')) && (!val || typeof val !== 'object')) {
       return false;
     }
+
+    let finalVal = val;
+
+    // Non-privileged callers may only write safely merged own records on allowlisted settings;
+    // never let a regular employee overwrite, alter, or wipe colleagues' records.
+    if (caller && !caller.isPrivileged) {
+      if (!STANDARD_EMPLOYEE_WRITABLE_SETTINGS.has(key)) {
+        return false;
+      }
+      if (!Array.isArray(val)) {
+        return false;
+      }
+
+      const existingRes = await query<{ setting_val: any }>(
+        `SELECT setting_val FROM public.company_settings
+          WHERE company_id = $1 AND setting_key = $2
+          LIMIT 1`,
+        [companyId, key]
+      );
+      const existingArr: any[] = Array.isArray(existingRes.rows[0]?.setting_val)
+        ? existingRes.rows[0].setting_val
+        : [];
+      const existingById = new Map<string, any>();
+      for (const item of existingArr) {
+        if (item && typeof item === 'object' && item.id) {
+          existingById.set(String(item.id), item);
+        }
+      }
+
+      const callerIds = new Set(
+        [caller.employeeId, caller.id]
+          .filter(Boolean)
+          .map((v) => String(v).trim().toLowerCase())
+      );
+      const callerName = String(caller.name || '').trim().toLowerCase();
+      const belongsToCaller = (entry: any): boolean => {
+        if (!entry || typeof entry !== 'object') return false;
+        const empId = String(entry.employeeId || entry.employee_id || '').trim().toLowerCase();
+        if (empId && callerIds.has(empId)) return true;
+        const empName = String(entry.employeeName || entry.employee_name || '').trim().toLowerCase();
+        return Boolean(!empId && callerName && empName && empName === callerName);
+      };
+
+      if (key === 'shared_notifications_data') {
+        const mergedList = [...existingArr];
+        for (const inc of val) {
+          if (!inc || typeof inc !== 'object' || !inc.id) continue;
+          const id = String(inc.id);
+          const prev = existingById.get(id);
+          if (!prev) {
+            mergedList.unshift(inc);
+            existingById.set(id, inc);
+          } else if (Array.isArray(inc.readBy)) {
+            const idx = mergedList.findIndex((x) => String(x?.id) === id);
+            if (idx >= 0) {
+              const combinedReadBy = Array.from(
+                new Set([...(Array.isArray(prev.readBy) ? prev.readBy : []), ...inc.readBy])
+              );
+              mergedList[idx] = { ...prev, readBy: combinedReadBy };
+            }
+          }
+        }
+        finalVal = mergedList.slice(0, 500);
+      } else if (key === 'face_logs_data') {
+        const newlyAdded: any[] = [];
+        for (const inc of val) {
+          if (!inc || typeof inc !== 'object' || !inc.id) continue;
+          if (existingById.has(String(inc.id))) continue;
+          if (!belongsToCaller(inc)) continue;
+          newlyAdded.push(inc);
+        }
+        finalVal = [...newlyAdded, ...existingArr].slice(0, 500);
+      } else {
+        // leave_requests_data, shift_requests_data, shift_requests_vps_data, loan_records_data:
+        // preserve ALL existing records untouched; only allow prepending genuinely new Pending items for self.
+        const newlySubmittedByCaller: any[] = [];
+        for (const inc of val) {
+          if (!inc || typeof inc !== 'object' || !inc.id) continue;
+          if (existingById.has(String(inc.id))) continue;
+          if (!belongsToCaller(inc)) continue;
+          newlySubmittedByCaller.push({
+            ...inc,
+            status: 'Pending',
+          });
+        }
+        finalVal = [...newlySubmittedByCaller, ...existingArr];
+      }
+    }
+
     await query(
       `INSERT INTO public.company_settings (company_id, setting_key, setting_val, updated_at)
        VALUES ($1, $2, $3::jsonb, NOW())
        ON CONFLICT (company_id, setting_key)
        DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`,
-      [companyId, key, JSON.stringify(val ?? null)]
+      [companyId, key, JSON.stringify(finalVal ?? null)]
     );
     return true;
   }
@@ -594,7 +796,7 @@ export class WorkspaceRepository {
     const isPrivileged = typeof callerOrPrivileged === 'boolean' ? callerOrPrivileged : callerOrPrivileged.isPrivileged;
     const excluded = isPrivileged
       ? CORE_EXCLUDED_SETTINGS
-      : [...CORE_EXCLUDED_SETTINGS, 'rbac_roles_data', 'payroll_settings_data', 'smtp_config'];
+      : [...CORE_EXCLUDED_SETTINGS, ...PRIVILEGED_ONLY_SETTING_KEYS, 'payroll_settings_data', 'smtp_config'];
     const res = await query<{ setting_key: string; setting_val: any }>(
       `SELECT setting_key, setting_val FROM public.company_settings
         WHERE company_id = $1
@@ -621,7 +823,7 @@ export class WorkspaceRepository {
       .filter(k => !isSecretSettingKey(k))
       .filter(k => {
         if (isPrivileged) return true;
-        if (k === 'employee_profiles_data' || k === 'rbac_roles_data') return false;
+        if (PRIVILEGED_ONLY_SETTING_KEYS.has(k)) return false;
         // Allow non-privileged callers to fetch their own filtered rows from payroll_records_data
         // (mirrors Mobile dataGatewayController.ts so Employee Web Payslip retains full breakdown)
         if (k === 'payroll_records_data') return hasCallerIdentity;
@@ -652,8 +854,8 @@ export class WorkspaceRepository {
     const excluded = isPrivileged
       ? ['face_logs_data', 'expenses_data']
       : hasCallerIdentity
-        ? ['face_logs_data', 'expenses_data', 'employee_profiles_data', 'rbac_roles_data']
-        : ['face_logs_data', 'expenses_data', 'employee_profiles_data', 'payroll_records_data', 'rbac_roles_data'];
+        ? ['face_logs_data', 'expenses_data', ...PRIVILEGED_ONLY_SETTING_KEYS]
+        : ['face_logs_data', 'expenses_data', ...PRIVILEGED_ONLY_SETTING_KEYS, 'payroll_records_data'];
     const res = await query<{ setting_key: string; setting_val: any }>(
       `SELECT setting_key, setting_val FROM public.company_settings
         WHERE company_id = $1 AND NOT (setting_key = ANY($2::text[]))`,
@@ -800,26 +1002,174 @@ export class WorkspaceRepository {
     return mapped;
   }
 
-  async saveTask(companyId: string, task: Record<string, any>): Promise<boolean> {
-    if (!task || !task.id) return false;
-    const cleanTask = {
-      ...task,
-      companyId,
-      attachments: (Array.isArray(task.attachments) ? task.attachments : []).map((a: any) => ({
+  async saveTask(
+    companyId: string,
+    task: Record<string, any>,
+    caller?: WorkspaceCaller
+  ): Promise<{ ok: boolean; statusCode: number; error?: string }> {
+    if (!task || !task.id) {
+      return { ok: false, statusCode: 400, error: 'Invalid task payload: id is required.' };
+    }
+
+    const sanitizeAttachments = (list: any) =>
+      (Array.isArray(list) ? list : []).map((a: any) => ({
         ...a,
         fileUrl:
           a?.fileUrl && typeof a.fileUrl === 'string' && a.fileUrl.startsWith('data:') && a.fileUrl.length > 7500000
             ? '#'
             : a?.fileUrl,
-      })),
-    };
+      }));
 
-    const existing = await query<{ company_id: string }>(
-      `SELECT company_id FROM public.enterprise_tasks WHERE id = $1 LIMIT 1`,
+    const existingRes = await query<any>(
+      `SELECT * FROM public.enterprise_tasks WHERE id = $1 LIMIT 1`,
       [String(task.id)]
     );
-    if (existing.rows[0] && existing.rows[0].company_id !== companyId) {
-      return false; // Prevent cross-company ID overwrite
+    const existingRow = existingRes.rows[0];
+    if (existingRow && existingRow.company_id !== companyId) {
+      return { ok: false, statusCode: 403, error: 'Cross-company task access denied.' };
+    }
+
+    let taskNumber = task.taskNumber || `TSK-${Date.now().toString().slice(-4)}`;
+    let title = task.title || 'Untitled Task';
+    let assignedBy = task.assignedBy || 'Admin';
+    let responsiblePersonId = task.responsiblePersonId || null;
+    let responsiblePersonName = task.responsiblePersonName || null;
+    let department = task.department || 'General';
+    let priority = task.priority || 'Medium';
+    let dueDate = task.dueDate || null;
+    let overallStatus = task.overallStatus || 'OPEN';
+    let overallProgress = Number(task.overallProgress) || 0;
+    let cleanTask: Record<string, any> = {
+      ...task,
+      companyId,
+      attachments: sanitizeAttachments(task.attachments),
+    };
+
+    if (caller && !caller.isPrivileged) {
+      const callerIdentifiers = new Set(
+        [caller.id, caller.employeeId, caller.email]
+          .filter(Boolean)
+          .map((v) => String(v).trim().toLowerCase())
+      );
+      const callerNameLower = String(caller.name || '').trim().toLowerCase();
+
+      if (existingRow) {
+        const existingData =
+          existingRow.task_data && typeof existingRow.task_data === 'object'
+            ? existingRow.task_data
+            : {};
+        const existingTaskView: Record<string, any> = {
+          ...existingData,
+          id: existingRow.id,
+          taskNumber: existingRow.task_number || existingData.taskNumber,
+          title: existingRow.title || existingData.title,
+          assignedBy: existingRow.assigned_by || existingData.assignedBy,
+          responsiblePersonId: existingRow.responsible_person_id || existingData.responsiblePersonId,
+          responsiblePersonName: existingRow.responsible_person_name || existingData.responsiblePersonName,
+          department: existingRow.department || existingData.department,
+          priority: existingRow.priority || existingData.priority,
+          dueDate: existingRow.due_date || existingData.dueDate,
+          overallStatus: existingRow.overall_status || existingData.overallStatus,
+          overallProgress: existingRow.overall_progress ?? existingData.overallProgress,
+        };
+
+        const creatorCandidates = [
+          existingRow.assigned_by,
+          existingData.assignedBy,
+          existingData.createdBy,
+          existingData.assignedById,
+          existingData.createdById,
+        ];
+        const isCreator = creatorCandidates.some((val) => {
+          const norm = String(val || '').trim().toLowerCase();
+          return (norm && callerIdentifiers.has(norm)) || matchesCallerName(val, callerNameLower);
+        });
+
+        if (!isCreator) {
+          if (!isWorkspaceTaskVisibleToCaller(existingTaskView, caller)) {
+            return { ok: false, statusCode: 403, error: 'You can only update tasks assigned to you.' };
+          }
+
+          // Assigned non-privileged user may update progress, status, comments, updates,
+          // daily reports, and attachments, but CANNOT rewrite task title, ownership,
+          // due date, priority, department, or assignee identities.
+          taskNumber = existingRow.task_number || existingData.taskNumber || taskNumber;
+          title = existingRow.title || existingData.title || title;
+          assignedBy = existingRow.assigned_by || existingData.assignedBy || assignedBy;
+          responsiblePersonId = existingRow.responsible_person_id ?? existingData.responsiblePersonId ?? null;
+          responsiblePersonName = existingRow.responsible_person_name ?? existingData.responsiblePersonName ?? null;
+          department = existingRow.department || existingData.department || department;
+          priority = existingRow.priority || existingData.priority || priority;
+          dueDate = existingRow.due_date ?? existingData.dueDate ?? null;
+          overallStatus = task.overallStatus || existingRow.overall_status || existingData.overallStatus || 'OPEN';
+          overallProgress =
+            task.overallProgress !== undefined
+              ? Number(task.overallProgress) || 0
+              : Number(existingRow.overall_progress ?? existingData.overallProgress ?? 0);
+
+          const existingAssignees: any[] = Array.isArray(existingData.assignees) ? existingData.assignees : [];
+          const incomingAssignees: any[] = Array.isArray(task.assignees) ? task.assignees : [];
+          const mergedAssignees = existingAssignees.map((existingItem: any) => {
+            if (!existingItem || typeof existingItem !== 'object') return existingItem;
+            const existingCode = String(existingItem.employeeId || existingItem.employee_id || existingItem.id || '')
+              .trim()
+              .toLowerCase();
+            if (!existingCode) return existingItem;
+            const incomingMatch = incomingAssignees.find((inc: any) => {
+              if (!inc || typeof inc !== 'object') return false;
+              const incCode = String(inc.employeeId || inc.employee_id || inc.id || '').trim().toLowerCase();
+              return incCode === existingCode;
+            });
+            if (!incomingMatch) return existingItem;
+            return {
+              ...existingItem,
+              ...(incomingMatch.individualStatus !== undefined ? { individualStatus: incomingMatch.individualStatus } : {}),
+              ...(incomingMatch.progressPercentage !== undefined ? { progressPercentage: incomingMatch.progressPercentage } : {}),
+              ...(incomingMatch.lastUpdatedAt !== undefined ? { lastUpdatedAt: incomingMatch.lastUpdatedAt } : {}),
+            };
+          });
+
+          cleanTask = {
+            ...existingData,
+            id: existingRow.id,
+            companyId,
+            taskNumber,
+            title,
+            assignedBy,
+            responsiblePersonId,
+            responsiblePersonName,
+            department,
+            priority,
+            dueDate,
+            overallStatus,
+            overallProgress,
+            ...(existingAssignees.length > 0 ? { assignees: mergedAssignees } : {}),
+            updates: Array.isArray(task.updates) ? task.updates : (existingData.updates || []),
+            dailyReports: Array.isArray(task.dailyReports) ? task.dailyReports : (existingData.dailyReports || []),
+            comments: Array.isArray(task.comments) ? task.comments : (existingData.comments || []),
+            attachments: Array.isArray(task.attachments)
+              ? sanitizeAttachments(task.attachments)
+              : (existingData.attachments || []),
+            links: Array.isArray(task.links) ? task.links : (existingData.links || []),
+            timeline: Array.isArray(task.timeline) ? task.timeline : (existingData.timeline || []),
+            auditLogs: Array.isArray(task.auditLogs) ? task.auditLogs : (existingData.auditLogs || []),
+            updatedAt: new Date().toISOString(),
+          };
+        }
+      } else {
+        // Creating a new task as non-privileged user: bind assigner identity strictly to the caller
+        const callerDisplay = caller.name && caller.name.trim()
+          ? `${caller.name.trim()} (${caller.role || 'Employee'})`
+          : caller.email || caller.employeeId || caller.id;
+        assignedBy = callerDisplay;
+        cleanTask = {
+          ...cleanTask,
+          assignedBy: callerDisplay,
+          assignedById: caller.employeeId || caller.id,
+          createdBy: caller.name || callerDisplay,
+          createdById: caller.employeeId || caller.id,
+        };
+      }
     }
 
     await query(
@@ -845,20 +1195,20 @@ export class WorkspaceRepository {
       [
         String(task.id),
         companyId,
-        task.taskNumber || `TSK-${Date.now().toString().slice(-4)}`,
-        task.title || 'Untitled Task',
-        task.assignedBy || 'Admin',
-        task.responsiblePersonId || null,
-        task.responsiblePersonName || null,
-        task.department || 'General',
-        task.priority || 'Medium',
-        task.dueDate || null,
-        task.overallStatus || 'OPEN',
-        Number(task.overallProgress) || 0,
+        taskNumber,
+        title,
+        assignedBy,
+        responsiblePersonId,
+        responsiblePersonName,
+        department,
+        priority,
+        dueDate,
+        overallStatus,
+        overallProgress,
         JSON.stringify(cleanTask),
       ]
     );
-    return true;
+    return { ok: true, statusCode: 200 };
   }
 
   async deleteTask(companyId: string, taskId: string, caller: WorkspaceCaller): Promise<{ ok: boolean; statusCode: number; error?: string }> {
@@ -1112,7 +1462,17 @@ export class WorkspaceRepository {
     return { success: true, data: inserted.rows[0] };
   }
 
-  async updateLeaveRequest(companyId: string, id: string, updates: Record<string, any>, isPrivileged: boolean): Promise<boolean> {
+  async updateLeaveRequest(
+    companyId: string,
+    id: string,
+    updates: Record<string, any>,
+    callerOrPrivileged: WorkspaceCaller | boolean
+  ): Promise<boolean> {
+    const caller = typeof callerOrPrivileged === 'object' && callerOrPrivileged !== null
+      ? callerOrPrivileged
+      : null;
+    const isPrivileged = caller ? caller.isPrivileged : Boolean(callerOrPrivileged);
+
     const sets: string[] = ['updated_at = NOW()'];
     const vals: any[] = [id, companyId];
     const push = (col: string, val: any, cast = '') => {
@@ -1124,23 +1484,60 @@ export class WorkspaceRepository {
     if (updates.end_date !== undefined) push('end_date', updates.end_date, '::date');
     if (updates.days_count !== undefined) push('days_count', Math.max(1, Math.round(Number(updates.days_count) || 1)));
     if (updates.reason !== undefined) push('reason', String(updates.reason).trim());
+
+    let approvedByParamIndex: number | null = null;
     if (isPrivileged && updates.status !== undefined) {
       let normStatus = 'Pending';
       if (updates.status === 'Approved') normStatus = 'Approved';
       else if (updates.status === 'Rejected' || updates.status === 'Cancelled') normStatus = 'Rejected';
       push('status', normStatus);
       push('approved_at', updates.approved_at || new Date().toISOString(), '::timestamptz');
-      if (updates.approved_by && IS_UUID_RE.test(String(updates.approved_by))) {
-        push('approved_by', updates.approved_by, '::uuid');
+
+      if (normStatus === 'Approved' || normStatus === 'Rejected') {
+        const reviewerLabel = caller
+          ? (caller.name && caller.name.trim()
+            ? `${caller.name.trim()} (${caller.role || 'Reviewer'})`
+            : caller.email || caller.employeeId || null)
+          : (typeof updates.approved_by === 'string' && updates.approved_by.trim()
+            ? updates.approved_by.trim()
+            : null);
+
+        if (reviewerLabel) {
+          push('approved_by', reviewerLabel);
+          approvedByParamIndex = vals.length - 1;
+        }
       }
     }
-    if (updates.comment !== undefined) push('comment', updates.comment);
+    if (isPrivileged && updates.comment !== undefined) push('comment', updates.comment);
 
-    const res = await query(
-      `UPDATE public.leave_requests SET ${sets.join(', ')} WHERE id = $1::uuid AND company_id = $2`,
-      vals
-    );
-    return (res.rowCount ?? 0) > 0;
+    let whereClause = `WHERE id = $1::uuid AND company_id = $2`;
+    if (!isPrivileged) {
+      if (!caller) return false;
+      const emp = await this.resolveEmployeeUuid(companyId, caller.employeeId || caller.id);
+      if (!emp) return false;
+      vals.push(emp.id);
+      whereClause = `WHERE id = $1::uuid AND company_id = $2 AND employee_id = $${vals.length}::uuid AND status = 'Pending'`;
+    }
+
+    const sqlText = `UPDATE public.leave_requests SET ${sets.join(', ')} ${whereClause}`;
+    try {
+      const res = await query(sqlText, vals);
+      return (res.rowCount ?? 0) > 0;
+    } catch (err: any) {
+      // Handle legacy schema.sql environments where leave_requests.approved_by is UUID instead of TEXT
+      if (
+        approvedByParamIndex !== null &&
+        err?.code === '22P02' &&
+        String(err?.message || '').toLowerCase().includes('uuid')
+      ) {
+        const fallbackVals = [...vals];
+        const fallbackUuid = caller?.id && IS_UUID_RE.test(caller.id) ? caller.id : null;
+        fallbackVals[approvedByParamIndex] = fallbackUuid;
+        const res = await query(sqlText, fallbackVals);
+        return (res.rowCount ?? 0) > 0;
+      }
+      throw err;
+    }
   }
 
   async deleteLeaveRequest(companyId: string, id: string, caller: WorkspaceCaller): Promise<boolean> {
@@ -1785,9 +2182,40 @@ export class WorkspaceRepository {
     }));
   }
 
-  async insertPayrollRecord(companyId: string, record: Record<string, any>): Promise<{ success: boolean; data?: any; error?: string }> {
+  async insertPayrollRecord(
+    companyId: string,
+    record: Record<string, any>
+  ): Promise<{ success: boolean; statusCode?: number; code?: string; data?: any; error?: string }> {
     const emp = await this.resolveEmployeeUuid(companyId, String(record.employee_id || ''));
-    if (!emp) return { success: false, error: `Employee '${record.employee_id}' was not found.` };
+    if (!emp) return { success: false, statusCode: 400, error: `Employee '${record.employee_id}' was not found.` };
+
+    // Immutability guard: never allow overwriting or downgrading an already Paid or locked payroll record
+    const hasIsLockedCol = await hasDatabaseColumn('payroll_records', 'is_locked').catch(() => false);
+    const existingId = record.id && IS_UUID_RE.test(String(record.id)) ? String(record.id) : null;
+    const payrollMonthText = String(record.payroll_month || '').trim();
+    const existingRes = await query<{ id: string; status: string; is_locked?: boolean }>(
+      `SELECT id, status::text AS status, ${hasIsLockedCol ? 'COALESCE(is_locked, FALSE)' : 'FALSE'} AS is_locked
+         FROM public.payroll_records
+        WHERE company_id = $1
+          AND (
+            (employee_id = $2::uuid AND (payroll_month::text = $3 OR LEFT(payroll_month::text, 7) = LEFT($3, 7)))
+            OR ($4::uuid IS NOT NULL AND id = $4::uuid)
+          )
+        LIMIT 1`,
+      [companyId, emp.id, payrollMonthText, existingId]
+    );
+    const existingPayroll = existingRes.rows[0];
+    if (
+      existingPayroll &&
+      (String(existingPayroll.status || '').trim().toLowerCase() === 'paid' || existingPayroll.is_locked === true)
+    ) {
+      return {
+        success: false,
+        statusCode: 409,
+        code: 'PAYROLL_ALREADY_PAID',
+        error: 'Paid or locked payroll records are immutable and cannot be overwritten. Use payroll adjustments instead.',
+      };
+    }
 
     const rawStatus = String(record.status || '').toLowerCase();
     let normStatus = 'Processed';

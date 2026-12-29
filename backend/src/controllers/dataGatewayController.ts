@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { query } from '../config/database.js';
+import { hasDatabaseColumn, query } from '../config/database.js';
 import { executeTenantScopedDataGatewayQuery } from '../services/dataGatewaySqlExecutor.js';
 import { compressAttendancePhotosInPayload } from '../services/attendancePhotoService.js';
 import { authRepository, scrubProfilePasswordFields } from '../repositories/authRepository.js';
@@ -1195,6 +1195,96 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
             error: { code: 'FORBIDDEN', message: 'Only authorized Finance/HR administrators can modify payroll records.' },
           });
           return;
+        }
+        // Paid/locked payroll immutability check on direct payroll_records mutations
+        if (table === 'payroll_records' && (method === 'PATCH' || method === 'PUT' || method === 'DELETE' || method === 'POST')) {
+          const qsParams = new URLSearchParams(queryString);
+          const parseEq = (raw: string | null): string => {
+            if (!raw) return '';
+            return raw.startsWith('eq.') ? raw.slice(3).trim() : '';
+          };
+          const targetId = parseEq(qsParams.get('id'));
+          const qsEmpId = parseEq(qsParams.get('employee_id'));
+          const qsMonth = parseEq(qsParams.get('payroll_month'));
+          const items = Array.isArray(payload) ? payload : (payload && typeof payload === 'object' ? [payload] : []);
+          const candidateIds = Array.from(new Set([
+            ...(targetId ? [targetId] : []),
+            ...items.map((it: any) => String(it?.id || '').trim()).filter(Boolean),
+          ]));
+          const hasIsLockedCol = await hasDatabaseColumn('payroll_records', 'is_locked').catch(() => false);
+          const lockedCond = hasIsLockedCol
+            ? `(LOWER(status::text) = 'paid' OR COALESCE(is_locked, FALSE) = TRUE)`
+            : `LOWER(status::text) = 'paid'`;
+
+          const sendPaidConflict = () => {
+            res.status(409).json({
+              success: false,
+              error: {
+                code: 'PAYROLL_ALREADY_PAID',
+                message: 'Paid or locked payroll records are immutable and cannot be overwritten. Use payroll adjustments instead.',
+              },
+            });
+          };
+
+          if (candidateIds.length > 0) {
+            const lockedRes = await query<{ id: string }>(
+              `SELECT id::text AS id FROM public.payroll_records
+                WHERE company_id = $1 AND id::text = ANY($2::text[]) AND ${lockedCond}
+                LIMIT 1`,
+              [callerCompanyId, candidateIds]
+            );
+            if (lockedRes.rows.length > 0) {
+              sendPaidConflict();
+              return;
+            }
+          }
+
+          const keyPairs: Array<{ empId: string; month: string }> = [];
+          if (qsEmpId && qsMonth) {
+            keyPairs.push({ empId: qsEmpId, month: qsMonth });
+          }
+          for (const it of items) {
+            if (it?.employee_id && it?.payroll_month) {
+              keyPairs.push({ empId: String(it.employee_id).trim(), month: String(it.payroll_month).trim() });
+            }
+          }
+          for (const pair of keyPairs) {
+            const lockedByKey = await query<{ id: string }>(
+              `SELECT id::text AS id FROM public.payroll_records
+                WHERE company_id = $1
+                  AND employee_id::text = $2
+                  AND (payroll_month::text = $3 OR LEFT(payroll_month::text, 7) = LEFT($3, 7))
+                  AND ${lockedCond}
+                LIMIT 1`,
+              [callerCompanyId, pair.empId, pair.month]
+            );
+            if (lockedByKey.rows.length > 0) {
+              sendPaidConflict();
+              return;
+            }
+          }
+
+          // Guard bulk PATCH/PUT/DELETE queries that don't specify an id or (employee_id, payroll_month) pair
+          if ((method === 'PATCH' || method === 'PUT' || method === 'DELETE') && candidateIds.length === 0 && keyPairs.length === 0) {
+            const conds: string[] = ['company_id = $1', lockedCond];
+            const vals: any[] = [callerCompanyId];
+            if (qsEmpId) {
+              vals.push(qsEmpId);
+              conds.push(`employee_id::text = $${vals.length}`);
+            }
+            if (qsMonth) {
+              vals.push(qsMonth);
+              conds.push(`(payroll_month::text = $${vals.length} OR LEFT(payroll_month::text, 7) = LEFT($${vals.length}, 7))`);
+            }
+            const lockedBulk = await query<{ id: string }>(
+              `SELECT id::text AS id FROM public.payroll_records WHERE ${conds.join(' AND ')} LIMIT 1`,
+              vals
+            );
+            if (lockedBulk.rows.length > 0) {
+              sendPaidConflict();
+              return;
+            }
+          }
         }
       } else if (table === 'roles') {
         res.status(403).json({

@@ -798,7 +798,9 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
       appliedDate: formatDateDDMMYYYY(l.appliedDate) || '-',
       approvedBy: l.status === 'Pending'
         ? 'Pending Review'
-        : `${l.status === 'Approved' ? 'Approved by' : 'Rejected by'} ${l.approvedBy || (l.status === 'Approved' ? 'Velmurugan R (CEO)' : 'Pavithra R (HR Manager)')}`,
+        : (l.approvedBy
+          ? `${l.status === 'Approved' ? 'Approved by' : 'Rejected by'} ${l.approvedBy}`
+          : 'Reviewed'),
       approvedAt: formatReviewDateTime(l.approvedAt) || (l.appliedDate ? formatDateDDMMYYYY(l.appliedDate) : '-'),
       reason: l.comment ? `${l.reason || ''} [Rejection Note: ${l.comment}]` : (l.reason || '-')
     }));
@@ -1492,7 +1494,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
                           ) : (
                             <div style={{ marginTop: '1px' }}>
                               <div style={{ fontSize: '0.74rem', color: '#334155', fontWeight: 600 }}>
-                                {l.approvedBy || (l.status === 'Approved' ? 'Velmurugan R (CEO)' : 'Pavithra R (HR)')}
+                                {l.approvedBy || 'Reviewed'}
                               </div>
                               <div style={{ fontSize: '0.69rem', color: '#94A3B8' }}>
                                 {formatReviewDateTime(l.approvedAt) || (l.appliedDate ? formatDisplayDate(l.appliedDate) : '')}
@@ -2916,7 +2918,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
                       )}
                     </div>
                     <div style={{ fontSize: '0.84rem', color: '#1E293B', fontWeight: 700, marginTop: '2px' }}>
-                      Reviewed by {inspectLeave.approvedBy || (inspectLeave.status === 'Approved' ? 'Velmurugan R (CEO)' : 'Pavithra R (HR Manager)')}
+                      {inspectLeave.approvedBy ? `Reviewed by ${inspectLeave.approvedBy}` : 'Reviewed'}
                     </div>
                     {inspectLeave.comment && (
                       <div style={{ fontSize: '0.80rem', color: '#DC2626', backgroundColor: '#FFFFFF', padding: '6px 10px', borderRadius: '6px', border: '1px solid #FECACA', marginTop: '6px' }}>
