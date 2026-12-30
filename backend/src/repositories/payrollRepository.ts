@@ -1205,19 +1205,24 @@ export class PayrollRepository {
           } else {
             const enumStatus = status === 'PAID' ? 'Paid' : 'Verified';
             const monthIso = `${run.payrollYear}-${String(run.payrollMonth).padStart(2, '0')}-01`;
-            const lockClause = status === 'PAID' && hasIsLocked
-              ? `, is_locked = TRUE, locked_at = COALESCE(locked_at, NOW()), locked_by = COALESCE(locked_by, $4)`
-              : '';
-            const matchClause = hasPayrollRunId
-              ? `(payroll_run_id = $1 OR payroll_month = $5::date)`
-              : `payroll_month = $5::date`;
+            const updParams: any[] = [enumStatus, cleanCompany, monthIso];
+            let lockClause = '';
+            if (status === 'PAID' && hasIsLocked) {
+              updParams.push(approverName || run.approvedBy || 'Authorized Signatory');
+              lockClause = `, is_locked = TRUE, locked_at = COALESCE(locked_at, NOW()), locked_by = COALESCE(locked_by, $${updParams.length})`;
+            }
+            let matchClause = `payroll_month = $3::date`;
+            if (hasPayrollRunId) {
+              updParams.push(runId);
+              matchClause = `(payroll_run_id = $${updParams.length} OR payroll_month = $3::date)`;
+            }
             await query(
               `UPDATE public.payroll_records
-                  SET status = $2::hr_payroll_status${lockClause}, updated_at = NOW()
-                WHERE company_id = $3
+                  SET status = $1::hr_payroll_status${lockClause}, updated_at = NOW()
+                WHERE company_id = $2
                   AND ${matchClause}
                   AND LOWER(status::text) != 'paid'`,
-              [runId, enumStatus, cleanCompany, approverName || run.approvedBy || 'Authorized Signatory', monthIso]
+              updParams
             );
           }
           try {

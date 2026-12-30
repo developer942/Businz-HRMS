@@ -200,7 +200,9 @@ describe('Payroll Process Crash Fix (Migration 069 & Batch Optimization)', () =>
     const prUpdateApprove = queryMock.mock.calls.find(c => String(c[0]).includes('UPDATE public.payroll_records'));
     expect(prUpdateApprove).toBeTruthy();
     expect(prUpdateApprove![0]).toContain('::hr_payroll_status');
-    expect(prUpdateApprove![1][1]).toBe('Verified');
+    expect(prUpdateApprove![1][0]).toBe('Verified');
+    expect(prUpdateApprove![1][1]).toBe('qa-payroll-test');
+    expect(prUpdateApprove![1][2]).toBe('2026-12-01');
 
     queryMock.mockReset();
     queryMock
@@ -219,7 +221,9 @@ describe('Payroll Process Crash Fix (Migration 069 & Batch Optimization)', () =>
     const prUpdatePay = queryMock.mock.calls.find(c => String(c[0]).includes('UPDATE public.payroll_records'));
     expect(prUpdatePay).toBeTruthy();
     expect(prUpdatePay![0]).toContain('is_locked = TRUE');
-    expect(prUpdatePay![1][1]).toBe('Paid');
+    expect(prUpdatePay![1][0]).toBe('Paid');
+    expect(prUpdatePay![1][1]).toBe('qa-payroll-test');
+    expect(prUpdatePay![1][2]).toBe('2026-12-01');
   });
 
   it('getRecordsForRun omits missing payroll_attendance join and hydrates full breakdown from calculation_snapshot', async () => {
