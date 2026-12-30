@@ -25,6 +25,7 @@ import { AttendanceRecord } from '../../types/hrms';
 import { useHRMS } from '../../context/HRMSContext';
 import { formatCurrency } from '../../utils/numbers';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
+import { resolveProvisionalBiometricCheckout } from '../../utils/biometricCheckoutDisplay';
 import {
   formatHoursAndMinutes,
   resolveEmployeeOtEligibility,
@@ -177,7 +178,19 @@ export const AttendanceDetailsDrawer: React.FC<AttendanceDetailsDrawerProps> = (
     }
   };
 
-  const workedHoursDisplay = formatHoursAndMinutes(record.workingHours || 0);
+  const provisional = resolveProvisionalBiometricCheckout(record, {
+    shifts,
+    employee,
+    shift: {
+      startTime: shiftModel.startTime,
+      endTime: shiftModel.endTime,
+      workingHours: shiftModel.requiredWorkingHours,
+    },
+  });
+
+  const workedHoursDisplay = provisional.isProvisionalPending
+    ? 'In Progress'
+    : formatHoursAndMinutes(record.workingHours || 0);
   const shiftHoursDisplay = formatHoursAndMinutes(shiftModel.requiredWorkingHours);
   const breakDisplay = formatHoursAndMinutes((shiftModel.breakDurationMinutes || 60) / 60);
   const potentialOtDisplay = formatHoursAndMinutes(record.calculatedOtHours || 0);
@@ -203,8 +216,8 @@ export const AttendanceDetailsDrawer: React.FC<AttendanceDetailsDrawerProps> = (
               <div>
                 <div className="flex items-center gap-2.5">
                   <h2 className="text-lg font-bold text-slate-900 tracking-tight">{record.employeeName}</h2>
-                  <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold border ${getStatusBadge(record.status)}`}>
-                    {record.status}
+                  <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold border ${provisional.isProvisionalPending ? 'bg-cyan-50 text-cyan-800 border-cyan-200' : getStatusBadge(record.status)}`}>
+                    {provisional.isProvisionalPending ? 'Checked In' : record.status}
                   </span>
                 </div>
                 <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1">
@@ -279,10 +292,12 @@ export const AttendanceDetailsDrawer: React.FC<AttendanceDetailsDrawerProps> = (
                   <div className="bg-indigo-50/70 border border-indigo-100 rounded-2xl p-3.5">
                     <span className="text-xs font-semibold text-indigo-800">Check-Out</span>
                     <div className="text-lg font-mono font-bold text-indigo-950 mt-1">
-                      {record.checkOut || '--:--'}
+                      {provisional.isProvisionalPending ? 'Checked In' : (record.checkOut || '--:--')}
                     </div>
                     <span className="text-[10px] text-indigo-700">
-                      {record.earlyCheckoutMinutes ? `Early (${record.earlyCheckoutMinutes}m)` : 'Standard'}
+                      {provisional.isProvisionalPending
+                        ? (provisional.lastPunchDisplay ? `Last punch: ${provisional.lastPunchDisplay}` : 'Shift active')
+                        : (record.earlyCheckoutMinutes ? `Early (${record.earlyCheckoutMinutes}m)` : 'Standard')}
                     </span>
                   </div>
 
@@ -350,8 +365,10 @@ export const AttendanceDetailsDrawer: React.FC<AttendanceDetailsDrawerProps> = (
 
                     <div className="bg-slate-50 p-2.5 rounded-xl">
                       <span className="text-slate-400 block">Early Checkout</span>
-                      <span className={`font-bold text-sm ${record.earlyCheckoutMinutes ? 'text-rose-700' : 'text-slate-700'}`}>
-                        {record.earlyCheckoutMinutes ? `Yes (${record.earlyCheckoutMinutes}m)` : 'No'}
+                      <span className={`font-bold text-sm ${!provisional.isProvisionalPending && record.earlyCheckoutMinutes ? 'text-rose-700' : 'text-slate-700'}`}>
+                        {provisional.isProvisionalPending
+                          ? 'Shift in progress'
+                          : (record.earlyCheckoutMinutes ? `Yes (${record.earlyCheckoutMinutes}m)` : 'No')}
                       </span>
                     </div>
 

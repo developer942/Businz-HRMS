@@ -38,6 +38,7 @@ import { downloadPagarBookMusterRollExcel, resolveEmployeeStandardShiftHours } f
 import { normalizeToYYYYMMDD, formatDateDDMMYYYY, formatTimeDisplay, formatHoursAndMinutes } from '../../utils/dateUtils';
 import { toNum } from '../../utils/numbers';
 import { isShiftEnded, resolveEmployeeAssignedShift } from '../../services/shiftAttendanceEngine';
+import { resolveProvisionalBiometricCheckout } from '../../utils/biometricCheckoutDisplay';
 import {
   DEFAULT_ATTENDANCE_DAY_START_TIME,
   isOpenSessionExpiredAtInstant,
@@ -809,11 +810,17 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       }
 
       const stdShiftHours = cachedShiftInfo ? cachedShiftInfo.stdShiftHours : resolveEmployeeStandardShiftHours(employee, shifts);
+      const provisional = resolveProvisionalBiometricCheckout(attRec, {
+        shifts,
+        employee,
+      });
       let workedDecimalHours = 0;
 
       let whDisplay = '--:--';
       if (isMu) {
         whDisplay = '00:00';
+      } else if (provisional.isProvisionalPending) {
+        whDisplay = 'In Progress';
       } else if (hasIn && hasOut) {
         const inM = parseTimeToMinutes ? parseTimeToMinutes(attRec.checkIn) : 0;
         const outM = parseTimeToMinutes ? parseTimeToMinutes(attRec.checkOut) : 0;
@@ -833,20 +840,23 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       }
 
       // Automatic Half Day Rule: if worked hours > 0 and < 70% of shift working hours (e.g. < 6.3h / < 6h on a 9h shift),
-      // mark as Half Day (HD) for automatic punches — NEVER override an explicit HR/CEO Manual Punch status!
+      // mark as Half Day (HD) for automatic punches — NEVER override an explicit HR/CEO Manual Punch status,
+      // and NEVER mark as Half Day while a provisional biometric shift is still running!
       const isManualOverride =
         methodLower === 'manual punch' ||
         methodLower === 'manual' ||
         reasonLower.includes('manual attendance') ||
         reasonLower.includes('regularized from muster roll');
-      if (!isManualOverride && code === 'P' && workedDecimalHours > 0 && workedDecimalHours < stdShiftHours * 0.7) {
+      if (!isManualOverride && !provisional.isProvisionalPending && code === 'P' && workedDecimalHours > 0 && workedDecimalHours < stdShiftHours * 0.7) {
         code = 'HD';
       }
 
       const inDisplay = hasIn ? formatTimeDisplay(attRec.checkIn, '--:--') : '-';
-      const outDisplay = hasOut
-        ? formatTimeDisplay(attRec.checkOut, '--:--')
-        : (hasIn && !shiftEnded && !isMu ? 'In Progress' : '-');
+      const outDisplay = provisional.isProvisionalPending
+        ? `Checked In${provisional.lastPunchDisplay ? ` (Last punch: ${provisional.lastPunchDisplay})` : ''}`
+        : hasOut
+          ? formatTimeDisplay(attRec.checkOut, '--:--')
+          : (hasIn && !shiftEnded && !isMu ? 'In Progress' : '-');
 
       const muRemark =
         !hasIn && hasOut

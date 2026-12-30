@@ -3,6 +3,7 @@ import { useHRMS } from '../../context/HRMSContext';
 import { isOwnerOrCEO, isAttendanceExemptEmployee } from '../../data/hrmsInitialData';
 import { AttendanceRecord } from '../../types/hrms';
 import { formatDateDDMMYYYY, formatTimeDisplay, formatHoursAndMinutes, formatRecordWorkingAndOtDurations } from '../../utils/dateUtils';
+import { resolveProvisionalBiometricCheckout } from '../../utils/biometricCheckoutDisplay';
 import { 
   CalendarCheck, 
   MapPin, 
@@ -613,9 +614,12 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
             </div>
           ) : (
             paginatedRecords.map(record => {
+              const provisional = resolveProvisionalBiometricCheckout(record, { shifts });
               const inVal = record.checkIn || '9:59 AM';
-              const outVal = record.checkOut || '6:35 PM';
-              const isPresent = record.status === 'Present' || record.status === 'Late';
+              const outVal = provisional.isProvisionalPending
+                ? `Checked In${provisional.lastPunchDisplay ? ` · Last punch: ${provisional.lastPunchDisplay}` : ''}`
+                : (record.checkOut || '6:35 PM');
+              const isPresent = record.status === 'Present' || record.status === 'Late' || provisional.isProvisionalPending;
 
               return (
                 <div
@@ -638,7 +642,7 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                         {formatDateDDMMYYYY(record.date)} <span style={{ color: '#64748B', fontWeight: 500 }}>I {record.employeeName}</span>
                       </div>
                       <div style={{ fontSize: '0.85rem', color: '#64748B', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span>{formatRecordWorkingAndOtDurations(record).workingDuration} | {record.department} ({record.employeeId})</span>
+                        <span>{provisional.isProvisionalPending ? 'In Progress' : formatRecordWorkingAndOtDurations(record).workingDuration} | {record.department} ({record.employeeId})</span>
                         <span
                           title={
                             record.checkInSource || record.checkOutSource
@@ -902,6 +906,7 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                 <tbody>
                   {paginatedRecords.map(rec => {
                     const isSelected = selectedAttendanceIdSet.has(rec.id);
+                    const provisional = resolveProvisionalBiometricCheckout(rec, { shifts });
 
                     return (
                       <tr 
@@ -926,9 +931,24 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                         <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>{formatDateDDMMYYYY(rec.date)}</td>
                         <td style={{ padding: '12px 16px' }}>{rec.shiftName || shifts[0]?.shiftName || 'Shift 1 (09:00 AM - 06:00 PM)'}</td>
                         <td style={{ padding: '12px 16px', fontWeight: 700, color: rec.checkIn ? '#16A34A' : '#DC2626' }}>{formatTimeDisplay(rec.checkIn, 'Missing')}</td>
-                        <td style={{ padding: '12px 16px', fontWeight: 700, color: rec.checkOut ? '#16A34A' : '#DC2626' }}>{formatTimeDisplay(rec.checkOut, 'Missing')}</td>
-                        <td style={{ padding: '12px 16px', fontWeight: 700 }}>{formatRecordWorkingAndOtDurations(rec).workingDuration}</td>
-                        <td style={{ padding: '12px 16px' }}>{rec.otHours ? `+${rec.otHours}h` : '-'}</td>
+                        <td style={{ padding: '12px 16px', fontWeight: 700, color: provisional.isProvisionalPending ? '#0E7490' : (rec.checkOut ? '#16A34A' : '#DC2626') }}>
+                          {provisional.isProvisionalPending ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                              <span>Checked In</span>
+                              {provisional.lastPunchDisplay && (
+                                <span style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 600 }}>
+                                  Last punch: {provisional.lastPunchDisplay}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            formatTimeDisplay(rec.checkOut, 'Missing')
+                          )}
+                        </td>
+                        <td style={{ padding: '12px 16px', fontWeight: 700, color: provisional.isProvisionalPending ? '#0E7490' : undefined }}>
+                          {provisional.isProvisionalPending ? 'In Progress' : formatRecordWorkingAndOtDurations(rec).workingDuration}
+                        </td>
+                        <td style={{ padding: '12px 16px' }}>{provisional.isProvisionalPending ? '-' : (rec.otHours ? `+${rec.otHours}h` : '-')}</td>
                         <td style={{ padding: '12px 16px' }}>
                           <span
                             title={
@@ -964,8 +984,15 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                           </span>
                         </td>
                         <td style={{ padding: '12px 16px' }}>
-                          <span style={{ fontSize: '0.75rem', fontWeight: 800, padding: '4px 10px', borderRadius: '9999px', backgroundColor: '#DCFCE7', color: '#15803D' }}>
-                            {rec.status}
+                          <span style={{
+                            fontSize: '0.75rem',
+                            fontWeight: 800,
+                            padding: '4px 10px',
+                            borderRadius: '9999px',
+                            backgroundColor: provisional.isProvisionalPending ? '#ECFEFF' : '#DCFCE7',
+                            color: provisional.isProvisionalPending ? '#0E7490' : '#15803D',
+                          }}>
+                            {provisional.isProvisionalPending ? 'Checked In' : rec.status}
                           </span>
                         </td>
                         <td style={{ padding: '12px 16px', textAlign: 'right' }}>

@@ -3,6 +3,7 @@ import { StandardTablePagination } from '../common/StandardTablePagination';
 import { useHRMS } from '../../context/HRMSContext';
 import type { AttendanceRecord } from '../../types/hrms';
 import { isCeoRole, isCeoOrHrRole } from '../../utils/roleAccess';
+import { resolveProvisionalBiometricCheckout } from '../../utils/biometricCheckoutDisplay';
 import {
   DEFAULT_ATTENDANCE_DAY_START_TIME,
   getAttendanceDayDateStr,
@@ -3177,6 +3178,13 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         );
       })();
     const shiftStdHrs = Number(matchedRecShift?.workingHours ?? rec?.shiftWorkingHours ?? 9) || 9;
+    const provisional = resolveProvisionalBiometricCheckout(rec, {
+      shift: matchedRecShift || undefined,
+      shifts,
+    });
+    if (provisional.isProvisionalPending) {
+      return 'Checked In';
+    }
     if (!isManualOverride && hasOut && hrs > 0 && hrs < shiftStdHrs * 0.7 && (statusNorm === 'present' || statusNorm === 'late')) {
       return 'Half Day';
     }
@@ -3660,6 +3668,9 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
   }, [selectedDeptFilter, selectedEmpFilter, selectedStatusFilter]);
 
   const getStatusPillStyle = (statusStr: string): { dot: string; bg: string; color: string; border: string } => {
+    if (statusStr === 'Checked In') {
+      return { dot: '#0E7490', bg: '#ECFEFF', color: '#0E7490', border: '#A5F3FC' };
+    }
     if (statusStr === 'Present') {
       return { dot: '#16a34a', bg: '#f0fdf4', color: '#15803d', border: '#bbf7d0' };
     }
@@ -3922,14 +3933,20 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             const inLocCompact = formatCompactLocation(inLocation);
             const outLocCompact = formatCompactLocation(outLocation);
             const effStatus = resolveEffectiveRecordStatus(rec);
+            const empObjMobile = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
+            const provisional = resolveProvisionalBiometricCheckout(rec, { shifts, employee: empObjMobile });
             const personName = showEmployeeCol ? (rec.employeeName || 'Employee') : (currentUser.name || 'You');
             const hasIn = Boolean(rec.checkIn && rec.checkIn !== '--:--' && String(rec.checkIn).trim() !== '');
-            const hasOut = Boolean(rec.checkOut && rec.checkOut !== '--:--' && String(rec.checkOut).trim() !== '');
+            const hasOut = !provisional.isProvisionalPending && Boolean(rec.checkOut && rec.checkOut !== '--:--' && String(rec.checkOut).trim() !== '');
             const checkInDisplay = hasIn ? formatAttendanceTime(rec.checkIn) : '—';
-            const checkOutDisplay = hasOut ? formatAttendanceTime(rec.checkOut) : (hasIn ? 'In Progress' : '—');
+            const checkOutDisplay = provisional.isProvisionalPending
+              ? 'Checked In'
+              : (hasOut ? formatAttendanceTime(rec.checkOut) : (hasIn ? 'In Progress' : '—'));
             const recDurations = formatRecordWorkingAndOtDurations(rec, { overtimePolicy });
-            const workHrsDisplay = recDurations.workingMinutes > 0 ? recDurations.workingDuration : (hasIn && !hasOut ? 'In Progress' : '—');
-            const dailyOt = dailyOtByVisibleIdx[idx] || { otHrs: 0, otAmount: 0 };
+            const workHrsDisplay = provisional.isProvisionalPending
+              ? 'In Progress'
+              : (recDurations.workingMinutes > 0 ? recDurations.workingDuration : (hasIn && !hasOut ? 'In Progress' : '—'));
+            const dailyOt = provisional.isProvisionalPending ? { otHrs: 0, otAmount: 0 } : (dailyOtByVisibleIdx[idx] || { otHrs: 0, otAmount: 0 });
 
             return (
               <div
@@ -4038,16 +4055,21 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                         data-testid="record-checkout-time"
                         style={{
                           fontWeight: 600,
-                          color: hasOut ? '#0f172a' : '#64748b',
+                          color: provisional.isProvisionalPending ? '#0E7490' : (hasOut ? '#0f172a' : '#64748b'),
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: '4px'
                         }}
                       >
-                        {!hasOut && hasIn && <Clock size={12} color="#64748b" />}
+                        {!hasOut && hasIn && <Clock size={12} color={provisional.isProvisionalPending ? '#0E7490' : '#64748b'} />}
                         {checkOutDisplay}
                       </span>
                     </div>
+                    {provisional.isProvisionalPending && provisional.lastPunchDisplay && (
+                      <div data-testid="record-last-punch" style={{ fontSize: '0.68rem', color: '#0E7490', fontWeight: 600, marginTop: '2px' }}>
+                        Last punch: {provisional.lastPunchDisplay}
+                      </div>
+                    )}
                     {outLocCompact ? (
                       <div
                         data-testid="record-checkout-location"
@@ -4311,9 +4333,11 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                 const inLocation = getRecordLocation(rec, 'Check-In');
                 const outLocation = getRecordLocation(rec, 'Check-Out');
                 const effStatus = resolveEffectiveRecordStatus(rec);
+                const empObjDesk = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
+                const provisional = resolveProvisionalBiometricCheckout(rec, { shifts, employee: empObjDesk });
                 const personName = showEmployeeCol ? (rec.employeeName || 'Employee') : (currentUser.name || 'You');
                 const hasIn = Boolean(rec.checkIn && rec.checkIn !== '--:--' && String(rec.checkIn).trim() !== '');
-                const dailyOt = dailyOtByVisibleIdx[idx] || { otHrs: 0, otAmount: 0 };
+                const dailyOt = provisional.isProvisionalPending ? { otHrs: 0, otAmount: 0 } : (dailyOtByVisibleIdx[idx] || { otHrs: 0, otAmount: 0 });
 
                 return (
                   <tr
@@ -4462,16 +4486,43 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
 
                     {/* Check-Out */}
                     <td style={{ padding: '11px 16px', whiteSpace: 'nowrap' }}>
-                      {renderDesktopPunchInline('Check-Out', rec.checkOut, outPhoto, personName, recDate, hasIn, outLocation)}
+                      {provisional.isProvisionalPending ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                          <span
+                            data-testid="record-checkout-time"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              fontSize: '0.82rem',
+                              fontWeight: 700,
+                              color: '#0E7490',
+                            }}
+                          >
+                            <Clock size={13} color="#0E7490" />
+                            <span>Checked In</span>
+                          </span>
+                          {provisional.lastPunchDisplay && (
+                            <span
+                              data-testid="record-last-punch"
+                              style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 600 }}
+                            >
+                              Last punch: {provisional.lastPunchDisplay}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        renderDesktopPunchInline('Check-Out', rec.checkOut, outPhoto, personName, recDate, hasIn, outLocation)
+                      )}
                     </td>
 
                     {/* Working Hours */}
                     <td
                       data-testid="record-working-hours"
-                      title={formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
-                      style={{ padding: '11px 14px', whiteSpace: 'nowrap', color: '#334155', fontWeight: 600, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
+                      title={provisional.isProvisionalPending ? 'Shift in progress' : formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
+                      style={{ padding: '11px 14px', whiteSpace: 'nowrap', color: provisional.isProvisionalPending ? '#0E7490' : '#334155', fontWeight: 600, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
                     >
-                      {formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
+                      {provisional.isProvisionalPending ? 'In Progress' : formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
                     </td>
 
                     {/* Daily OT Hours */}

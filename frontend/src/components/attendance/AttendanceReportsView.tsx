@@ -34,6 +34,7 @@ import { callTrackingService, type CallReportType } from '../../services/callTra
 import { CallTrackingReportTable } from '../call-tracking/CallTrackingReportTable';
 import { toNum, formatCurrency } from '../../utils/numbers';
 import { formatDateDDMMYYYY, normalizeToYYYYMMDD, formatTimeDisplay } from '../../utils/dateUtils';
+import { resolveProvisionalBiometricCheckout } from '../../utils/biometricCheckoutDisplay';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { downloadPagarBookMusterRollExcel } from '../../utils/pagarBookMusterRollExporter';
 import { ExportDropdown } from '../common/ExportDropdown';
@@ -766,6 +767,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
   const isEarlyDepartureRecord = (record: AttendanceRecord): boolean => {
     if (record.status === 'Absent') return false;
     if (!hasCompletedPunchOut(record)) return false;
+    if (resolveProvisionalBiometricCheckout(record, { shifts }).isProvisionalPending) return false;
 
     const shift = getEmployeeShift(record.employeeId);
     const inM = parseTimeToMinutes(record.checkIn);
@@ -785,6 +787,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
   };
 
   const isHalfDayRecord = (record: AttendanceRecord): boolean => {
+    if (resolveProvisionalBiometricCheckout(record, { shifts }).isProvisionalPending) return false;
     const st = String(record.status || '').toLowerCase().trim();
     if (st === 'half day' || st === 'half-day' || st === 'hd') return true;
     if (st === 'absent' || st === 'holiday' || st === 'week off' || st === 'on leave') return false;
@@ -1137,8 +1140,9 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         const isField = st.includes('field') || st.includes('visit') || st.includes('duty') || (r.method || '').toLowerCase().includes('field');
         const isWfo = st.includes('wfo') || st.includes('office') || st.includes('wfh') || st.includes('home') || hasApprovedWfh;
         const isLate = isLateArrivalRecord(r);
+        const provisional = resolveProvisionalBiometricCheckout(r, { shifts });
         const dur = getRecordWorkingDuration(r);
-        const evaluatedOt = evaluateOvertimeReportRow(r);
+        const evaluatedOt = provisional.isProvisionalPending ? null : evaluateOvertimeReportRow(r);
         const otAmountVal = evaluatedOt ? evaluatedOt.otAmount : 0;
         const fineAmt = toNum((r as any).fineAmount ?? (r as any).penaltyAmount ?? (r as any).lateFine ?? 0);
 
@@ -1157,17 +1161,21 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
           dept: r.department,
           date: formatDateDisplay(r.date),
           checkIn: formatTimeDisplay(r.checkIn, '--:--'),
-          checkOut: r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress') ? formatTimeDisplay(r.checkOut, '--:--') : 'In Progress',
-          workingHours: dur.isPending ? 'In Progress' : dur.text,
+          checkOut: provisional.isProvisionalPending
+            ? `Checked In${provisional.lastPunchDisplay ? ` (Last punch: ${provisional.lastPunchDisplay})` : ''}`
+            : (r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress') ? formatTimeDisplay(r.checkOut, '--:--') : 'In Progress'),
+          workingHours: provisional.isProvisionalPending || dur.isPending ? 'In Progress' : dur.text,
           otAmount: formatCurrency(otAmountVal),
           fineAmount: formatCurrency(Math.round(fineAmt)),
-          verification: isField
-            ? `Field Visit (${sourceTag})`
-            : isWfo
-              ? `Work From Home (${sourceTag})`
-              : isLate
-                ? `Late Punch (${sourceTag})`
-                : `${sourceTag}${r.method && r.method !== sourceTag ? ` · ${r.method}` : ''}`
+          verification: provisional.isProvisionalPending
+            ? `Checked In (${sourceTag})`
+            : isField
+              ? `Field Visit (${sourceTag})`
+              : isWfo
+                ? `Work From Home (${sourceTag})`
+                : isLate
+                  ? `Late Punch (${sourceTag})`
+                  : `${sourceTag}${r.method && r.method !== sourceTag ? ` · ${r.method}` : ''}`
         });
       });
     } else if (selectedReportType === 'late') {
@@ -2092,6 +2100,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                       const isWfo = st.includes('wfo') || st.includes('office') || st.includes('wfh') || st.includes('home') || hasApprovedWfh;
                       const isField = st.includes('field') || st.includes('visit') || st.includes('duty') || (r.method || '').toLowerCase().includes('field');
                       const isLate = isLateArrivalRecord(r);
+                      const provisional = resolveProvisionalBiometricCheckout(r, { shifts });
                       const dur = getRecordWorkingDuration(r);
 
                       return (
@@ -2105,15 +2114,30 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                           <td style={{ padding: '10px 14px', color: isField ? '#0E7490' : isWfo ? '#4338CA' : isLate ? '#D97706' : '#15803d', fontWeight: 700 }}>
                             {formatTimeDisplay(r.checkIn, '--:--')}
                           </td>
-                          <td style={{ padding: '10px 14px', color: '#475569' }}>
-                            {r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress') ? formatTimeDisplay(r.checkOut, '--:--') : 'In Progress'}
+                          <td style={{ padding: '10px 14px', color: provisional.isProvisionalPending ? '#0E7490' : '#475569' }}>
+                            {provisional.isProvisionalPending ? (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                <span style={{ fontWeight: 700 }}>Checked In</span>
+                                {provisional.lastPunchDisplay && (
+                                  <span style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>
+                                    Last punch: {provisional.lastPunchDisplay}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress') ? formatTimeDisplay(r.checkOut, '--:--') : 'In Progress'
+                            )}
                           </td>
-                          <td style={{ padding: '10px 14px', fontWeight: 700, color: dur.isPending ? '#0284c7' : '#0f172a' }}>
-                            {dur.isPending ? 'In Progress' : dur.text}
+                          <td style={{ padding: '10px 14px', fontWeight: 700, color: (provisional.isProvisionalPending || dur.isPending) ? '#0284c7' : '#0f172a' }}>
+                            {provisional.isProvisionalPending || dur.isPending ? 'In Progress' : dur.text}
                           </td>
                           <td style={{ padding: '10px 14px' }}>
                             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
-                              {isField ? (
+                              {provisional.isProvisionalPending ? (
+                                <span style={{ backgroundColor: '#ECFEFF', color: '#0E7490', border: '1px solid #A5F3FC', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
+                                  Checked In
+                                </span>
+                              ) : isField ? (
                                 <span style={{ backgroundColor: '#CFFAFE', color: '#0E7490', border: '1px solid #67E8F9', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
                                   🚗 Field Visit
                                 </span>

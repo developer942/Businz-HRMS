@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useDeferredValue, useRef, useCallback } from 'react';
 import { DateInput } from '../common/DateInput';
+import { resolveProvisionalBiometricCheckout } from '../../utils/biometricCheckoutDisplay';
 import {
   CalendarCheck,
   MapPin,
@@ -879,6 +880,10 @@ export const AttendanceManagementModule: React.FC = () => {
                     ) : (
                       paginatedRecords.map(rec => {
                         const isSelected = selectedRowIds.includes(rec.id);
+                        const provisional = resolveProvisionalBiometricCheckout(rec, {
+                          shifts,
+                          employee: employeeByKeyMap.get(String(rec.employeeId || '').trim().toLowerCase()),
+                        });
                         return (
                           <tr
                             key={rec.id}
@@ -943,7 +948,16 @@ export const AttendanceManagementModule: React.FC = () => {
 
                             {/* Check Out */}
                             <td>
-                              {rec.checkOut ? (
+                              {provisional.isProvisionalPending ? (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                  <span style={{ color: '#0E7490', fontWeight: 700, fontSize: '12px' }}>Checked In</span>
+                                  {provisional.lastPunchDisplay && (
+                                    <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 600 }}>
+                                      Last punch: {provisional.lastPunchDisplay}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : rec.checkOut ? (
                                 <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#0F172A' }}>{formatTimeDisplay(rec.checkOut)}</span>
                               ) : rec.status === 'Present' ? (
                                 <span style={{ color: '#D97706', fontWeight: 600, fontSize: '12px' }}>In Progress</span>
@@ -953,13 +967,16 @@ export const AttendanceManagementModule: React.FC = () => {
                             </td>
 
                             {/* Net Hours */}
-                            <td style={{ fontWeight: 750, color: '#0F172A' }}>
-                              {formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
+                            <td style={{ fontWeight: 750, color: provisional.isProvisionalPending ? '#0E7490' : '#0F172A' }}>
+                              {provisional.isProvisionalPending ? 'In Progress' : formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
                             </td>
 
                             {/* Overtime */}
                             <td>
                               {(() => {
+                                if (provisional.isProvisionalPending) {
+                                  return <span style={{ color: '#CBD5E1' }}>-</span>;
+                                }
                                 const canonicalOt = getCanonicalRecordOt(rec);
                                 return canonicalOt.otMinutes > 0 ? (
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -991,9 +1008,18 @@ export const AttendanceManagementModule: React.FC = () => {
                                 </span>
                               ) : (
                                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
-                                  <span className={getStatusBadgeClass(rec.status)}>
-                                    {rec.status}
-                                  </span>
+                                  {provisional.isProvisionalPending ? (
+                                    <span
+                                      className="vrm-status-badge"
+                                      style={{ backgroundColor: '#ECFEFF', color: '#0E7490', border: '1px solid #A5F3FC', fontWeight: 700 }}
+                                    >
+                                      Checked In
+                                    </span>
+                                  ) : (
+                                    <span className={getStatusBadgeClass(rec.status)}>
+                                      {rec.status}
+                                    </span>
+                                  )}
                                   {rec.punchSource && (
                                     <span
                                       title={
@@ -1186,13 +1212,19 @@ export const AttendanceManagementModule: React.FC = () => {
           {registerViewMode === 'cards' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               {staffDailyRecords.map(rec => {
-                const isPresent = rec.status === 'Present';
-                const isHalfDay = rec.status === 'Half Day';
+                const provisional = resolveProvisionalBiometricCheckout(rec, {
+                  shifts,
+                  employee: employeeByKeyMap.get(String(rec.employeeId || '').trim().toLowerCase()),
+                });
+                const isPresent = rec.status === 'Present' || provisional.isProvisionalPending;
+                const isHalfDay = !provisional.isProvisionalPending && rec.status === 'Half Day';
                 const isAbsent = rec.status === 'Absent';
                 const isLeave = rec.status === 'On Leave';
                 const isWeekOff = rec.status === 'Week Off' || rec.status === 'Holiday';
                 const inTimeStr = rec.checkIn || '09:59 AM';
-                const outTimeStr = rec.checkOut || '06:35 PM';
+                const outTimeStr = provisional.isProvisionalPending
+                  ? `Checked In${provisional.lastPunchDisplay ? ` (Last: ${provisional.lastPunchDisplay})` : ''}`
+                  : (rec.checkOut || '06:35 PM');
                 
                 // Format date as "08 Sep | Tue" matching Screenshot 3
                 const dateObj = new Date(rec.date);
@@ -1222,8 +1254,8 @@ export const AttendanceManagementModule: React.FC = () => {
                       <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '8px' }}>
                         <span>{formattedDateStr}</span>
                       </div>
-                      <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#334155', marginTop: '3px' }}>
-                        {isWeekOff ? '0h 00m' : formatRecordWorkingAndOtDurations(rec).workingDuration}
+                      <div style={{ fontSize: '0.92rem', fontWeight: 700, color: provisional.isProvisionalPending ? '#0E7490' : '#334155', marginTop: '3px' }}>
+                        {isWeekOff ? '0h 00m' : (provisional.isProvisionalPending ? 'In Progress' : formatRecordWorkingAndOtDurations(rec).workingDuration)}
                       </div>
                       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '6px', fontSize: '0.88rem' }}>
                         <button

@@ -3,6 +3,7 @@ import {
   BIOMETRIC_SYNC_KEY_PREFIX,
   buildBiometricAutoMatchPreview,
   computeMergedDayPunches,
+  evaluateProvisionalBiometricCheckout,
   extractSuggestedBiometricCode,
   formatPunchSourceDisplay,
   generateBiometricSyncSecretKey,
@@ -11,6 +12,7 @@ import {
   parsePunchTimeAsiaKolkata,
   resolveBiometricShiftDate,
 } from '../src/services/biometricSyncEngine.js';
+import { resolveProvisionalBiometricCheckout } from '../../frontend/src/utils/biometricCheckoutDisplay.js';
 import {
   assertAttendanceTransition,
   getAttendanceState,
@@ -436,5 +438,197 @@ describe('Biometric Sync Engine (Part A + Part C)', () => {
         mappings: [{ employeeId: 'u-12', biometricCode: '12' }],
       }).success
     ).toBe(true);
+  });
+
+  it('hides temporary biometric check-out and Half Day while shift is running, and reveals final check-out after shift end (day, early leave, OT, night shift, mobile)', () => {
+    const dayShift: ShiftRecord = {
+      id: 'shift-day-630',
+      shiftName: '9:30 TO 6:30 Shift',
+      startTime: '09:30',
+      endTime: '18:30',
+      workingHours: 9,
+      gracePeriodMins: 15,
+    };
+    const nightShift: ShiftRecord = {
+      id: 'shift-night-22',
+      shiftName: 'Night Shift',
+      startTime: '22:00',
+      endTime: '07:00',
+      workingHours: 9,
+      gracePeriodMins: 15,
+    };
+
+    const inMorning = parsePunchTimeAsiaKolkata('2026-12-30 09:30:00').instant;
+    const lunchPunch = parsePunchTimeAsiaKolkata('2026-12-30 13:05:00').instant;
+    const otPunch = parsePunchTimeAsiaKolkata('2026-12-30 20:15:00').instant;
+
+    // 1. Midday lunch punch while shift is still running (checked at 14:00 IST < 18:30 IST)
+    const duringShiftNow = parsePunchTimeAsiaKolkata('2026-12-30 14:00:00').instant;
+    const beMid = evaluateProvisionalBiometricCheckout({
+      shiftDate: '2026-12-30',
+      checkIn: inMorning,
+      checkOut: lunchPunch,
+      checkOutProvisional: true,
+      method: 'Biometric',
+      status: 'Present',
+      shift: dayShift,
+      now: duringShiftNow,
+    });
+    expect(beMid.isProvisionalPending).toBe(true);
+    expect(beMid.displayCheckOut).toBeNull();
+    expect(beMid.displayStatusOverride).toBe('Checked In');
+    expect(beMid.suppressHalfDay).toBe(true);
+    expect(beMid.lastPunchTime).toBe(lunchPunch.toISOString());
+
+    const feMid = resolveProvisionalBiometricCheckout(
+      {
+        date: '2026-12-30',
+        shiftDate: '2026-12-30',
+        shiftId: dayShift.id,
+        checkIn: '09:30 AM',
+        checkOut: '01:05 PM',
+        checkOutProvisional: true,
+        method: 'Biometric',
+        status: 'Present',
+      },
+      { shift: dayShift as any, now: duringShiftNow }
+    );
+    expect(feMid.isProvisionalPending).toBe(true);
+    expect(feMid.lastPunchDisplay).toBe('01:05 PM');
+
+    // 2. Early leave: same 1:05 PM lunch punch checked AFTER shift ends (18:35 IST >= 18:30 IST) -> shows final check-out & allows Half Day
+    const afterShiftEndNow = parsePunchTimeAsiaKolkata('2026-12-30 18:35:00').instant;
+    const beEarlyAfter = evaluateProvisionalBiometricCheckout({
+      shiftDate: '2026-12-30',
+      checkIn: inMorning,
+      checkOut: lunchPunch,
+      checkOutProvisional: true,
+      method: 'Biometric',
+      status: 'Present',
+      shift: dayShift,
+      now: afterShiftEndNow,
+    });
+    expect(beEarlyAfter.isProvisionalPending).toBe(false);
+    expect(beEarlyAfter.displayCheckOut).toBe(lunchPunch.toISOString());
+    expect(beEarlyAfter.displayStatusOverride).toBeNull();
+    expect(beEarlyAfter.suppressHalfDay).toBe(false);
+
+    const feEarlyAfter = resolveProvisionalBiometricCheckout(
+      {
+        date: '2026-12-30',
+        shiftDate: '2026-12-30',
+        checkIn: '09:30 AM',
+        checkOut: '01:05 PM',
+        checkOutProvisional: true,
+        method: 'Biometric',
+        status: 'Present',
+      },
+      { shift: dayShift as any, now: afterShiftEndNow }
+    );
+    expect(feEarlyAfter.isProvisionalPending).toBe(false);
+    expect(feEarlyAfter.lastPunchDisplay).toBeNull();
+
+    // 3. Overtime punch at 20:15 IST after shift end -> first punch stays check-in, last punch updates check-out
+    const mergedOt = computeMergedDayPunches({
+      punches: [
+        { id: 'p1', source: 'Biometric', punchRole: 'AUTO', instant: inMorning },
+        { id: 'p2', source: 'Biometric', punchRole: 'AUTO', instant: lunchPunch },
+        { id: 'p3', source: 'Biometric', punchRole: 'AUTO', instant: otPunch },
+      ],
+      doubleTapGapMinutes: 2,
+    });
+    expect(mergedOt.checkIn?.toISOString()).toBe(inMorning.toISOString());
+    expect(mergedOt.checkOut?.toISOString()).toBe(otPunch.toISOString());
+    const beOt = evaluateProvisionalBiometricCheckout({
+      shiftDate: '2026-12-30',
+      checkIn: mergedOt.checkIn,
+      checkOut: mergedOt.checkOut,
+      checkOutProvisional: true,
+      method: 'Biometric',
+      status: 'Present',
+      shift: dayShift,
+      now: parsePunchTimeAsiaKolkata('2026-12-30 20:20:00').instant,
+    });
+    expect(beOt.isProvisionalPending).toBe(false);
+    expect(beOt.displayCheckOut).toBe(otPunch.toISOString());
+
+    // 4. Night shift (22:00 -> 07:00 next morning): mid-night punch at 01:30 AM on Dec 31
+    const nightIn = parsePunchTimeAsiaKolkata('2026-12-30 22:00:00').instant;
+    const nightBreak = parsePunchTimeAsiaKolkata('2026-12-31 01:30:00').instant;
+    const nightMidNow = parsePunchTimeAsiaKolkata('2026-12-31 02:00:00').instant; // Before 07:00 AM
+    const nightAfterNow = parsePunchTimeAsiaKolkata('2026-12-31 07:05:00').instant; // After 07:00 AM
+
+    const beNightMid = evaluateProvisionalBiometricCheckout({
+      shiftDate: '2026-12-30',
+      checkIn: nightIn,
+      checkOut: nightBreak,
+      checkOutProvisional: true,
+      method: 'Biometric',
+      status: 'Present',
+      shift: nightShift,
+      now: nightMidNow,
+    });
+    expect(beNightMid.isProvisionalPending).toBe(true);
+    expect(beNightMid.displayStatusOverride).toBe('Checked In');
+    expect(beNightMid.suppressHalfDay).toBe(true);
+
+    const feNightMid = resolveProvisionalBiometricCheckout(
+      {
+        date: '2026-12-30',
+        shiftDate: '2026-12-30',
+        checkIn: '10:00 PM',
+        checkOut: '01:30 AM',
+        checkOutProvisional: true,
+        method: 'Biometric',
+        status: 'Present',
+      },
+      { shift: nightShift as any, now: nightMidNow }
+    );
+    expect(feNightMid.isProvisionalPending).toBe(true);
+    expect(feNightMid.lastPunchDisplay).toBe('01:30 AM');
+
+    const feNightAfter = resolveProvisionalBiometricCheckout(
+      {
+        date: '2026-12-30',
+        shiftDate: '2026-12-30',
+        checkIn: '10:00 PM',
+        checkOut: '01:30 AM',
+        checkOutProvisional: true,
+        method: 'Biometric',
+        status: 'Present',
+      },
+      { shift: nightShift as any, now: nightAfterNow }
+    );
+    expect(feNightAfter.isProvisionalPending).toBe(false);
+
+    // 5. Mobile Punch Out (checkOutProvisional = false) and HR Manual overrides are NEVER hidden mid-shift
+    const feMobileOut = resolveProvisionalBiometricCheckout(
+      {
+        date: '2026-12-30',
+        shiftDate: '2026-12-30',
+        checkIn: '09:30 AM',
+        checkOut: '01:05 PM',
+        checkOutProvisional: false,
+        method: 'Face Scan',
+        status: 'Present',
+      },
+      { shift: dayShift as any, now: duringShiftNow }
+    );
+    expect(feMobileOut.isProvisionalPending).toBe(false);
+
+    const feManual = resolveProvisionalBiometricCheckout(
+      {
+        date: '2026-12-30',
+        shiftDate: '2026-12-30',
+        checkIn: '09:30 AM',
+        checkOut: '01:05 PM',
+        checkOutProvisional: true,
+        isCorrected: true,
+        method: 'Manual Punch',
+        status: 'Half Day',
+      },
+      { shift: dayShift as any, now: duringShiftNow }
+    );
+    expect(feManual.isProvisionalPending).toBe(false);
   });
 });

@@ -499,4 +499,133 @@ export function buildBiometricAutoMatchPreview(
   return { readyToMap, conflicts, alreadyMapped, skipped };
 }
 
+export interface ProvisionalBiometricDisplayResult {
+  /** True while check-out is a temporary mid-shift biometric scan and assigned shift has not ended yet. */
+  isProvisionalPending: boolean;
+  /** Exact shift end instant (Asia/Kolkata, handling overnight night shifts). */
+  shiftEndInstant: Date | null;
+  /** Formatted/raw last punch time to display as "Last punch: <time>" while shift is running; null once shift ends. */
+  lastPunchTime: string | null;
+  /** Effective display check-out: null while shift is running, final checkOut once shift ends. */
+  displayCheckOut: string | null;
+  /** Effective display status override: 'Checked In' while shift is running, null to use normal status once shift ends. */
+  displayStatusOverride: 'Checked In' | null;
+  /** True while shift is running so temporary working hours never trigger Half Day display or reports. */
+  suppressHalfDay: boolean;
+}
+
+function parseShiftHm(raw?: string | null): { hours: number; minutes: number } | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const m12 = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i.exec(s);
+  if (m12) {
+    let h = Number(m12[1]);
+    const m = Number(m12[2]);
+    const mer = m12[3].toUpperCase();
+    if (mer === 'PM' && h !== 12) h += 12;
+    if (mer === 'AM' && h === 12) h = 0;
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) return { hours: h, minutes: m };
+    return null;
+  }
+  const m24 = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(s);
+  if (m24) {
+    const h = Number(m24[1]);
+    const m = Number(m24[2]);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) return { hours: h, minutes: m };
+  }
+  return null;
+}
+
+/**
+ * Pure server-side rule for provisional biometric check-out presentation:
+ * - While the employee's shift is still running (`now < shiftEndInstant`),
+ *   a provisional biometric check-out (e.g., midday lunch scan) is hidden as final
+ *   check-out and does NOT show "Half Day"; UI shows "Checked In" + "Last punch: time".
+ * - After shift end time (`now >= shiftEndInstant`), the latest punch of the shift day
+ *   is shown as final check-out (whether early leave, normal end, or later overtime).
+ * - Night shifts (`endTime <= startTime`) resolve shiftEndInstant on `shiftDate + 1 day`.
+ * - Mobile check-outs (`checkOutProvisional = false`) and manual corrections are never hidden.
+ */
+export function evaluateProvisionalBiometricCheckout(params: {
+  shiftDate: string;
+  checkIn?: string | Date | null;
+  checkOut?: string | Date | null;
+  checkOutProvisional?: boolean | null;
+  method?: string | null;
+  status?: string | null;
+  isCorrected?: boolean | null;
+  shift?: (Pick<ShiftRecord, 'startTime' | 'endTime' | 'workingHours'> & { shiftType?: string | null }) | null;
+  now?: Date;
+  timeZone?: string;
+}): ProvisionalBiometricDisplayResult {
+  const tz = params.timeZone || DEFAULT_ATTENDANCE_TIMEZONE;
+  const checkOutStr =
+    params.checkOut instanceof Date
+      ? params.checkOut.toISOString()
+      : String(params.checkOut || '').trim() || null;
+
+  const finalResult = (shiftEndInstant: Date | null): ProvisionalBiometricDisplayResult => ({
+    isProvisionalPending: false,
+    shiftEndInstant,
+    lastPunchTime: null,
+    displayCheckOut: checkOutStr,
+    displayStatusOverride: null,
+    suppressHalfDay: false,
+  });
+
+  if (!params.checkOutProvisional) return finalResult(null);
+  if (!params.checkIn || !checkOutStr || checkOutStr === '--:--') return finalResult(null);
+
+  const methodNorm = String(params.method || '').toLowerCase().trim();
+  const isManual =
+    Boolean(params.isCorrected) ||
+    methodNorm === 'manual' ||
+    methodNorm === 'manual punch' ||
+    methodNorm === 'manual correction';
+  if (isManual) return finalResult(null);
+
+  const statusNorm = String(params.status || 'Present').toLowerCase().trim();
+  if (statusNorm !== 'present' && statusNorm !== 'late' && statusNorm !== 'checked in') {
+    return finalResult(null);
+  }
+
+  const ymd = String(params.shiftDate || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return finalResult(null);
+
+  const isFlexible = String(params.shift?.shiftType || '').toUpperCase() === 'FLEXIBLE';
+  const startHm = !isFlexible ? parseShiftHm(params.shift?.startTime) : null;
+  const endHm = !isFlexible ? parseShiftHm(params.shift?.endTime) : null;
+
+  let shiftEndInstant: Date;
+  if (startHm && endHm) {
+    const startMins = startHm.hours * 60 + startHm.minutes;
+    const endMins = endHm.hours * 60 + endHm.minutes;
+    const endYmd = endMins <= startMins ? addDaysToYmd(ymd, 1) : ymd;
+    shiftEndInstant = buildBusinessInstant(endYmd, endHm.hours, endHm.minutes, 0, tz);
+  } else {
+    const reqHrs = Number(params.shift?.workingHours || 9) || 9;
+    const checkInInstant =
+      params.checkIn instanceof Date
+        ? params.checkIn
+        : new Date(String(params.checkIn));
+    shiftEndInstant = !Number.isNaN(checkInInstant.getTime())
+      ? new Date(checkInInstant.getTime() + reqHrs * 3_600_000)
+      : buildBusinessInstant(ymd, 18, 0, 0, tz);
+  }
+
+  const now = params.now || new Date();
+  if (now.getTime() < shiftEndInstant.getTime()) {
+    return {
+      isProvisionalPending: true,
+      shiftEndInstant,
+      lastPunchTime: checkOutStr,
+      displayCheckOut: null,
+      displayStatusOverride: 'Checked In',
+      suppressHalfDay: true,
+    };
+  }
+
+  return finalResult(shiftEndInstant);
+}
+
 export { addDaysToYmd };

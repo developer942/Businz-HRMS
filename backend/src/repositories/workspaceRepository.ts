@@ -1495,15 +1495,19 @@ export class WorkspaceRepository {
       params.push(ownEmployeeCode.toLowerCase());
       clauses.push(`(LOWER(e.employee_id) = $${params.length} OR LOWER(e.id::text) = $${params.length})`);
     }
-    const [hasLateMinsCol, hasCalcOtCol, hasIsCorrectedCol] = await Promise.all([
+    const [hasLateMinsCol, hasCalcOtCol, hasIsCorrectedCol, hasSourceCols] = await Promise.all([
       hasDatabaseColumn('attendance_records', 'late_duration_minutes').catch(() => false),
       hasDatabaseColumn('attendance_records', 'calculated_ot_hours').catch(() => false),
       hasDatabaseColumn('attendance_records', 'is_corrected').catch(() => false),
+      hasDatabaseColumn('attendance_records', 'check_in_source').catch(() => false),
     ]);
     const extraCols = [
       hasLateMinsCol ? 'ar.late_duration_minutes' : 'NULL::integer AS late_duration_minutes',
       hasCalcOtCol ? 'ar.calculated_ot_hours' : 'NULL::numeric AS calculated_ot_hours',
       hasIsCorrectedCol ? 'ar.is_corrected' : 'FALSE AS is_corrected',
+      hasSourceCols ? 'ar.check_in_source' : 'NULL::text AS check_in_source',
+      hasSourceCols ? 'ar.check_out_source' : 'NULL::text AS check_out_source',
+      hasSourceCols ? 'ar.check_out_provisional' : 'FALSE AS check_out_provisional',
     ].join(', ');
     const res = await query<any>(
       `SELECT ar.id, ar.company_id, ar.employee_id, ar.date, ar.shift_id, ar.shift_date,
