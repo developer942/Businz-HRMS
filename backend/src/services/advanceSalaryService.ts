@@ -763,6 +763,8 @@ export class AdvanceSalaryService {
     companyId?: string;
     month: number;
     year: number;
+    preloadedRecords?: AdvanceSalaryRecord[];
+    includeAlreadyAppliedForPeriod?: boolean;
   }): Promise<{
     advanceRecovery: number;
     loanRecovery: number;
@@ -770,7 +772,9 @@ export class AdvanceSalaryService {
     items: ScheduledPayrollRecoveryItem[];
   }> {
     const companyId = normalizeCompanyId(params.companyId);
-    const all = await advanceSalaryRepository.listAll(companyId);
+    const all = Array.isArray(params.preloadedRecords)
+      ? params.preloadedRecords
+      : await advanceSalaryRepository.listAll(companyId);
     const targetPeriodKey = toPayrollPeriodKey(params.year, params.month);
     const targetMonthOrdinal = params.year * 12 + params.month;
     const monthEndIso = new Date(Date.UTC(params.year, params.month, 0)).toISOString().slice(0, 10);
@@ -792,6 +796,37 @@ export class AdvanceSalaryService {
         continue;
       }
 
+      // Check if a PAYROLL repayment was already applied for this exact period
+      const appliedPeriodRepayments = (loan.repayments || []).filter(
+        (r) => r.repaymentType === 'PAYROLL' && r.payrollPeriod === targetPeriodKey
+      );
+      if (appliedPeriodRepayments.length > 0) {
+        if (!params.includeAlreadyAppliedForPeriod) {
+          // Do not double-deduct when applying repayments to the loan ledger
+          continue;
+        }
+        // When recalculating the same payroll month's salary sheet, preserve the deduction already applied for this period
+        const appliedAmt = roundMoney(
+          appliedPeriodRepayments.reduce((sum, r) => sum + toNum(r.amount), 0)
+        );
+        if (appliedAmt > 0) {
+          if (normalizeRequestType(loan.requestType) === 'Employee Loan') {
+            loanRecovery = roundMoney(loanRecovery + appliedAmt);
+          } else {
+            advanceRecovery = roundMoney(advanceRecovery + appliedAmt);
+          }
+          items.push({
+            advanceId: loan.id,
+            requestType: loan.requestType,
+            amount: appliedAmt,
+            installmentNumber: (appliedPeriodRepayments[0] as any)?.installmentNumber ?? 1,
+            periodMonth: formatPeriodMonth(params.year, params.month),
+            outstandingBefore: roundMoney(loan.outstandingBalance + appliedAmt),
+          });
+        }
+        continue;
+      }
+
       const st = normalizeAdvanceStatus(loan.status);
       if ((st !== 'Active' && st !== 'Disbursed') || toNum(loan.outstandingBalance) <= 0) {
         continue;
@@ -810,14 +845,6 @@ export class AdvanceSalaryService {
         if (startOrdinal > targetMonthOrdinal) {
           continue;
         }
-      }
-
-      // Deduplication check: if already recovered for this payroll period, return existing amount? No -> avoid duplicate deduction!
-      const alreadyRecoveredForPeriod = loan.repayments.some(
-        (r) => r.repaymentType === 'PAYROLL' && r.payrollPeriod === targetPeriodKey
-      );
-      if (alreadyRecoveredForPeriod) {
-        continue;
       }
 
       const nextPending = loan.repaymentSchedule.find((inst) => inst.status !== 'Deducted');
@@ -864,6 +891,7 @@ export class AdvanceSalaryService {
     payrollBatchId: string;
     recordedBy?: string;
     maxDeductibleAmount?: number;
+    preloadedRecords?: AdvanceSalaryRecord[];
   }): Promise<{ totalApplied: number; appliedAdvanceIds: string[]; skippedDuplicates: number }> {
     const companyId = normalizeCompanyId(params.companyId);
     const scheduled = await this.getScheduledPayrollRecoveryForEmployee(params);
@@ -927,6 +955,93 @@ export class AdvanceSalaryService {
     }
 
     return { totalApplied, appliedAdvanceIds, skippedDuplicates };
+  }
+
+  /**
+   * Batched payroll advance/loan recovery persistence across an entire payroll run.
+   * Uses the preloaded company advance records and executes ONE DB transaction + ONE legacy mirror.
+   */
+  async applyPayrollRecoveriesBatch(params: {
+    companyId: string;
+    month: number;
+    year: number;
+    payrollBatchId: string;
+    recordedBy?: string;
+    preloadedRecords?: AdvanceSalaryRecord[];
+    targets: Array<{ employeeId: string; employeeUuid?: string; maxDeductibleAmount: number }>;
+  }): Promise<{ appliedCount: number; skippedDuplicates: number; appliedAdvanceIds: string[] }> {
+    const companyId = normalizeCompanyId(params.companyId);
+    const validTargets = (params.targets || []).filter(t => Number(t.maxDeductibleAmount) > 0);
+    if (validTargets.length === 0) {
+      return { appliedCount: 0, skippedDuplicates: 0, appliedAdvanceIds: [] };
+    }
+
+    const allRecords = Array.isArray(params.preloadedRecords)
+      ? params.preloadedRecords
+      : await advanceSalaryRepository.listAll(companyId);
+    const byId = new Map<string, AdvanceSalaryRecord>(allRecords.map(r => [r.id, r]));
+    const periodKey = toPayrollPeriodKey(params.year, params.month);
+    const periodLabel = formatPeriodMonth(params.year, params.month);
+
+    const batchEntries: Array<{
+      record: AdvanceSalaryRecord;
+      repayment: any;
+      auditLog: AdvanceAuditLogEntry;
+    }> = [];
+
+    for (const target of validTargets) {
+      const scheduled = await this.getScheduledPayrollRecoveryForEmployee({
+        employeeId: target.employeeId,
+        employeeUuid: target.employeeUuid,
+        companyId,
+        month: params.month,
+        year: params.year,
+        preloadedRecords: allRecords,
+      });
+      let remainingCap = roundMoney(Math.max(0, target.maxDeductibleAmount));
+      for (const item of scheduled.items) {
+        if (remainingCap <= 0.005) break;
+        const loan = byId.get(item.advanceId);
+        if (!loan || loan.outstandingBalance <= 0) continue;
+        const applyAmt = roundMoney(Math.min(item.amount, loan.outstandingBalance, remainingCap));
+        if (applyAmt <= 0) continue;
+
+        const newBal = roundMoney(Math.max(0, loan.outstandingBalance - applyAmt));
+        const isClosed = newBal <= 0.005;
+
+        batchEntries.push({
+          record: loan,
+          repayment: {
+            id: `PAY-PRL-${periodKey}-${loan.id}`,
+            loanId: loan.id,
+            repaymentType: 'PAYROLL' as const,
+            amount: applyAmt,
+            repaymentDate: todayIso(),
+            payrollPeriod: periodKey,
+            payrollBatchId: params.payrollBatchId,
+            installmentNumber: item.installmentNumber,
+            paymentMode: 'Payroll Deduction',
+            referenceNumber: params.payrollBatchId,
+            recordedBy: params.recordedBy || 'Payroll Engine',
+            notes: `Automated ${periodLabel} payroll deduction (${params.payrollBatchId})`,
+            idempotencyKey: `PAYROLL:${periodKey}:${loan.id}`,
+          },
+          auditLog: {
+            id: `LOG-PRL-${periodKey}-${loan.id}`,
+            loanId: loan.id,
+            action: isClosed ? 'Loan Closed (Payroll Repaid)' : 'Payroll Salary Deduction',
+            performedBy: params.recordedBy || 'Payroll Engine',
+            performedByRole: 'System',
+            timestamp: nowTimestamp(),
+            previousValue: `Outstanding: ₹${loan.outstandingBalance.toFixed(2)}`,
+            newValue: `Outstanding: ₹${newBal.toFixed(2)} (Deducted ₹${applyAmt.toFixed(2)} in ${periodLabel} Batch)`,
+          },
+        });
+        remainingCap = roundMoney(Math.max(0, remainingCap - applyAmt));
+      }
+    }
+
+    return advanceSalaryRepository.addRepaymentsBatch(batchEntries, companyId);
   }
 }
 
