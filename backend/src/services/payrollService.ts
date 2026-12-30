@@ -30,6 +30,7 @@ import { employeeRepository } from '../repositories/employeeRepository.js';
 import { settingsRepository } from '../repositories/settingsRepository.js';
 import { payrollRepository } from '../repositories/payrollRepository.js';
 import { advanceSalaryService } from './advanceSalaryService.js';
+import { advanceSalaryRepository } from '../repositories/advanceSalaryRepository.js';
 import { overtimeRepository } from '../repositories/overtimeRepository.js';
 import { attendanceRepository } from '../repositories/attendanceRepository.js';
 import { leaveRepository } from '../repositories/leaveRepository.js';
@@ -542,6 +543,11 @@ export class PayrollService {
     const monthStartIso = `${run.payrollYear}-${String(run.payrollMonth).padStart(2, '0')}-01`;
     const monthEndIso = `${run.payrollYear}-${String(run.payrollMonth).padStart(2, '0')}-${String(calendarDays).padStart(2, '0')}`;
     const monthPrefix = `${run.payrollYear}-${String(run.payrollMonth).padStart(2, '0')}`;
+    // Scope attendance query to target payroll month +/- 1 day (night-shift safe) instead of scanning all historical attendance
+    const windowStartDate = new Date(Date.UTC(run.payrollYear, run.payrollMonth - 1, 0)); // last day of previous month
+    const windowEndDate = new Date(Date.UTC(run.payrollYear, run.payrollMonth, 1));      // 1st day of next month
+    const monthWindowStart = windowStartDate.toISOString().slice(0, 10);
+    const monthWindowEnd = windowEndDate.toISOString().slice(0, 10);
     const previousTotals = {
       totalEmployees: run.totalEmployees,
       totalGross: run.totalGross,
@@ -549,17 +555,65 @@ export class PayrollService {
       totalNet: run.totalNet,
       status: run.status,
     };
-    const previousRecords = options?.allowRecalculateProcessed
-      ? await payrollRepository.getRecordsForRun(runId, effectiveCompanyId).catch(() => [])
-      : [];
-    const employees = await employeeRepository.getAllEmployees({ companyId: effectiveCompanyId });
-    const settings = await settingsRepository.getSettings(effectiveCompanyId);
-    const calendarCtx = await this.loadCalendarSettingsFromDb(effectiveCompanyId);
-    const resolvedStatutory = await statutorySettingsRepository.getEffectiveForPayrollMonth(run.payrollMonth, run.payrollYear);
-    const existingRecordsForPeriodCheck = await payrollRepository.getAllProcessedRecords(effectiveCompanyId).catch(() => []);
-    const allAttendance = await attendanceRepository.getAll({ companyId: effectiveCompanyId }).catch(() => []);
-    const allApprovedLeaves = await leaveRepository.getLeaves({ status: 'Approved', companyId: effectiveCompanyId }).catch(() => []);
+
+    // Pre-load all tenant datasets in ONE parallel batch (eliminates N+1 per-employee queries)
+    const [
+      previousRecords,
+      employees,
+      settings,
+      calendarCtx,
+      resolvedStatutory,
+      existingRecordsForPeriodCheck,
+      allAttendance,
+      allApprovedLeaves,
+      allOvertime,
+      allAdvances,
+      lockedEmployeeIds,
+    ] = await Promise.all([
+      options?.allowRecalculateProcessed
+        ? payrollRepository.getRecordsForRun(runId, effectiveCompanyId).catch(() => [])
+        : Promise.resolve([]),
+      employeeRepository.getAllEmployees({ companyId: effectiveCompanyId }),
+      settingsRepository.getSettings(effectiveCompanyId),
+      this.loadCalendarSettingsFromDb(effectiveCompanyId),
+      statutorySettingsRepository.getEffectiveForPayrollMonth(run.payrollMonth, run.payrollYear),
+      payrollRepository.getEsicPriorPeriodRecords(run.payrollMonth, run.payrollYear, effectiveCompanyId).catch(() => []),
+      attendanceRepository.getAll({ companyId: effectiveCompanyId, sinceDate: monthWindowStart, untilDate: monthWindowEnd }).catch(() => []),
+      leaveRepository.getLeaves({ status: 'Approved', companyId: effectiveCompanyId }).catch(() => []),
+      overtimeRepository.getAllOvertime(effectiveCompanyId).catch(() => []),
+      advanceSalaryRepository.listAll(effectiveCompanyId).catch(() => []),
+      payrollRepository.getLockedEmployeeIdsForPeriod(run.payrollMonth, run.payrollYear, effectiveCompanyId).catch(() => new Set<string>()),
+    ]);
+
     const processedRecords: FullPayrollCalculationResult[] = [];
+
+    // Index attendance and approved leaves by employee ID/UUID for O(1) lookup inside loop
+    const attendanceByEmp = new Map<string, any[]>();
+    for (const a of allAttendance as any[]) {
+      const keys = new Set<string>([
+        String(a.employeeId || '').trim().toLowerCase(),
+        String(a.employee_id || '').trim().toLowerCase(),
+      ]);
+      for (const k of keys) {
+        if (!k) continue;
+        const bucket = attendanceByEmp.get(k);
+        if (bucket) bucket.push(a);
+        else attendanceByEmp.set(k, [a]);
+      }
+    }
+    const leavesByEmp = new Map<string, any[]>();
+    for (const l of allApprovedLeaves as any[]) {
+      const keys = new Set<string>([
+        String(l.employeeId || '').trim().toLowerCase(),
+        String(l.employee_id || '').trim().toLowerCase(),
+      ]);
+      for (const k of keys) {
+        if (!k) continue;
+        const bucket = leavesByEmp.get(k);
+        if (bucket) bucket.push(l);
+        else leavesByEmp.set(k, [l]);
+      }
+    }
 
     // Cache per-company settings/OT/late policies/shifts so each employee uses their own company's saved rules
     const companyContextCache = new Map<string, {
@@ -584,20 +638,45 @@ export class PayrollService {
       return val;
     };
 
-    for (const emp of employees) {
-      if (isCeoOrOwnerEmployee(emp as any)) {
+    // Pre-load company context and bulk salary structures in ONE parallel step
+    const nonCeoEmployees = employees.filter(emp => !isCeoOrOwnerEmployee(emp as any));
+    const [defaultCompCtx, salaryStructuresMap] = await Promise.all([
+      getCompanyCtx(effectiveCompanyId),
+      employeeRepository.getSalaryStructuresForEmployees(nonCeoEmployees, monthEndIso, effectiveCompanyId),
+    ]);
+
+    for (const emp of nonCeoEmployees) {
+      const empCodeLow = String(emp.employeeId || '').trim().toLowerCase();
+      const empIdLow = String(emp.id || '').trim().toLowerCase();
+      // Preserve existing Paid / locked salary records untouched
+      if ((empCodeLow && lockedEmployeeIds.has(empCodeLow)) || (empIdLow && lockedEmployeeIds.has(empIdLow))) {
         continue;
       }
-      const empCodeLow = String(emp.employeeId || '').toLowerCase();
-      const empIdLow = String(emp.id || '').toLowerCase();
-      const empAtt = allAttendance.filter((a: any) => {
-        const aEmp = String(a.employeeId || a.employee_id || '').toLowerCase();
-        return (empCodeLow && aEmp === empCodeLow) || (empIdLow && aEmp === empIdLow);
-      });
-      const empLeaves = allApprovedLeaves.filter(l => {
-        const lEmp = String(l.employeeId || (l as any).employee_id || '').toLowerCase();
-        return (empCodeLow && lEmp === empCodeLow) || (empIdLow && lEmp === empIdLow);
-      });
+
+      const attSeen = new Set<any>();
+      const empAtt: any[] = [];
+      for (const list of [attendanceByEmp.get(empCodeLow), attendanceByEmp.get(empIdLow)]) {
+        if (!list) continue;
+        for (const item of list) {
+          if (!attSeen.has(item)) {
+            attSeen.add(item);
+            empAtt.push(item);
+          }
+        }
+      }
+
+      const lvSeen = new Set<any>();
+      const empLeaves: any[] = [];
+      for (const list of [leavesByEmp.get(empCodeLow), leavesByEmp.get(empIdLow)]) {
+        if (!list) continue;
+        for (const item of list) {
+          if (!lvSeen.has(item)) {
+            lvSeen.add(item);
+            empLeaves.push(item);
+          }
+        }
+      }
+
       const isInactive = String((emp as any).status || 'Active').toLowerCase() !== 'active';
       const hasWorkedInMonth = empAtt.some((a: any) => {
         const dStr = String(a.date || a.shiftDate || a.shift_date || '').slice(0, 10);
@@ -609,19 +688,31 @@ export class PayrollService {
         continue;
       }
       const companyId = (emp as any).companyId || (emp as any).company_id || effectiveCompanyId;
-      const structure = await employeeRepository.getSalaryStructure(emp.employeeId, monthEndIso, companyId);
+      const structure =
+        salaryStructuresMap.get(emp.employeeId) ??
+        (companyId !== effectiveCompanyId
+          ? await employeeRepository.getSalaryStructure(emp.employeeId, monthEndIso, companyId)
+          : null);
       if (!structure) continue;
 
-      const compCtx = await getCompanyCtx(companyId);
-      const assignedShift = await shiftRepository.resolveEmployeeShift(emp as any, monthEndIso, companyId).catch(() => null);
+      const compCtx = companyId === effectiveCompanyId ? defaultCompCtx : await getCompanyCtx(companyId);
+      const assignedShift = shiftRepository.resolveEmployeeShiftFromList(emp as any, compCtx.shifts);
       const effectiveLatePolicy = resolveEffectiveLatePolicyForEmployee(compCtx.latePolicies, emp as any, assignedShift);
 
-      const approvedOt = await overtimeRepository.getApprovedOvertimeForMonth(
-        emp.employeeId,
-        run.payrollMonth,
-        run.payrollYear,
-        { employeeUuid: emp.id, companyId }
-      );
+      const approvedOt = companyId === effectiveCompanyId
+        ? overtimeRepository.filterApprovedOvertimeForMonth(
+            allOvertime,
+            emp.employeeId,
+            run.payrollMonth,
+            run.payrollYear,
+            { employeeUuid: emp.id }
+          )
+        : await overtimeRepository.getApprovedOvertimeForMonth(
+            emp.employeeId,
+            run.payrollMonth,
+            run.payrollYear,
+            { employeeUuid: emp.id, companyId }
+          );
 
       const profileData = (emp as any).profile_data || {};
       const joiningDate = emp.joiningDate || profileData.joiningDate || profileData.dateOfJoining;
@@ -655,6 +746,18 @@ export class PayrollService {
         companyId,
         existingRecordsForPeriodCheck
       ).catch(() => ({ covered: false }));
+
+      const scheduledRecovery = await advanceSalaryService
+        .getScheduledPayrollRecoveryForEmployee({
+          employeeId: emp.employeeId,
+          employeeUuid: emp.id,
+          companyId,
+          month: run.payrollMonth,
+          year: run.payrollYear,
+          includeAlreadyAppliedForPeriod: true,
+          ...(companyId === effectiveCompanyId ? { preloadedRecords: allAdvances } : {}),
+        })
+        .catch(() => ({ advanceRecovery: 0, loanRecovery: 0, totalRecovery: 0, items: [] }));
 
       const calculated = computeFullPayroll({
         employeeId: emp.employeeId,
@@ -699,22 +802,11 @@ export class PayrollService {
           overtimeHours: 0,
           overtimeAmount: 0,
         },
-        deductions: await (async () => {
-          const scheduled = await advanceSalaryService
-            .getScheduledPayrollRecoveryForEmployee({
-              employeeId: emp.employeeId,
-              employeeUuid: emp.id,
-              companyId,
-              month: run.payrollMonth,
-              year: run.payrollYear,
-            })
-            .catch(() => ({ advanceRecovery: 0, loanRecovery: 0, totalRecovery: 0, items: [] }));
-          return {
-            advanceRecovery: scheduled.advanceRecovery,
-            loanRecovery: scheduled.loanRecovery,
-            otherDeductions: 0,
-          };
-        })(),
+        deductions: {
+          advanceRecovery: scheduledRecovery.advanceRecovery,
+          loanRecovery: scheduledRecovery.loanRecovery,
+          otherDeductions: 0,
+        },
         configuredComponents: compCtx.payrollConfig?.components || [],
         employeeContext: {
           id: emp.id,
@@ -744,23 +836,27 @@ export class PayrollService {
     });
 
     // Atomically & idempotently persist due advance/loan recoveries into advance_salary_repayments
-    // (unique on advance_id + payroll_period -> zero duplicate deductions on retries or recalculations)
+    // in ONE batched DB transaction + ONE legacy settings mirror (eliminates 3x listAll() per employee)
     const batchKey = `PAY-${run.payrollYear}-${String(run.payrollMonth).padStart(2, '0')}`;
-    for (const rec of processedRecords) {
-      const totalLoanDed = Number(rec.advanceRecovery || 0) + Number(rec.loanRecovery || 0);
-      if (totalLoanDed <= 0) continue;
+    const advanceTargets = processedRecords
+      .map(rec => ({
+        employeeId: rec.employeeId,
+        maxDeductibleAmount: Number(rec.advanceRecovery || 0) + Number(rec.loanRecovery || 0),
+      }))
+      .filter(t => t.maxDeductibleAmount > 0);
+    if (advanceTargets.length > 0) {
       await advanceSalaryService
-        .applyPayrollRecoveryForEmployee({
-          employeeId: rec.employeeId,
-          companyId: rec.companyId || effectiveCompanyId,
+        .applyPayrollRecoveriesBatch({
+          companyId: effectiveCompanyId,
           month: run.payrollMonth,
           year: run.payrollYear,
           payrollBatchId: batchKey,
           recordedBy: processorName || 'Payroll Engine',
-          maxDeductibleAmount: totalLoanDed,
+          preloadedRecords: allAdvances,
+          targets: advanceTargets,
         })
         .catch((err) => {
-          console.warn('[PayrollService] Advance salary recovery sync warning:', (err as Error)?.message || err);
+          console.warn('[PayrollService] Batch advance salary recovery sync warning:', (err as Error)?.message || err);
         });
     }
 

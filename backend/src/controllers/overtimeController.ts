@@ -47,7 +47,8 @@ export class OvertimeController {
       const validated = overtimeCreateSchema.parse(req.body);
       const user = req.user;
       const companyId = this.resolveCompanyId(req);
-      if (user && !PRIVILEGED_OT_ROLES.has(user.role)) {
+      const isPrivileged = Boolean(user && PRIVILEGED_OT_ROLES.has(user.role));
+      if (user && !isPrivileged) {
         const requestedEmp = String((validated as any).employee_id || (validated as any).employeeId || '').trim().toLowerCase();
         const ownCode = String(user.employeeId || '').trim().toLowerCase();
         const ownId = String(user.id || '').trim().toLowerCase();
@@ -65,8 +66,13 @@ export class OvertimeController {
         if (user.employeeId) {
           (validated as any).employee_id = user.employeeId;
         }
+        // Standard employees can never supply their own hourly overtime rate
+        delete (validated as any).hourly_rate;
+        delete (validated as any).hourlyRate;
       }
-      const record = await overtimeService.createOvertime(validated, companyId);
+      const record = await overtimeService.createOvertime(validated, companyId, {
+        allowCustomHourlyRate: isPrivileged,
+      });
       res.status(201).json({ success: true, data: record });
     } catch (err) {
       next(err);

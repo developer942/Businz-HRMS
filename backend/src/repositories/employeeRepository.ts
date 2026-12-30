@@ -559,6 +559,160 @@ export class EmployeeRepository {
     return list;
   }
 
+  private resolveSalaryStructureFromRow(
+    emp: EmployeeRecord,
+    data: any | null,
+    asOfDate: string
+  ): EmployeeSalaryStructureRecord | null {
+    const profileData = (emp as any).profile_data || {};
+    const sd = (emp as any).salaryDetails || profileData.salaryDetails || {};
+    const resolveProfileWithPf = (): boolean | undefined => {
+      const scheme = String(sd.salaryScheme || profileData.salaryScheme || '').trim().toUpperCase();
+      if (scheme === 'WITHOUT_PF') return false;
+      if (scheme === 'WITH_PF') return true;
+      if (sd.withPf !== undefined) return Boolean(sd.withPf);
+      if ((emp as any).withPf !== undefined) return Boolean((emp as any).withPf);
+      if (profileData.withPf !== undefined) return Boolean(profileData.withPf);
+      return undefined;
+    };
+
+    if (data) {
+      const cv = data.component_values && typeof data.component_values === 'object' ? data.component_values : {};
+      const cvCtc = Number(cv.monthlyCtc || 0);
+      const rawMs = Number(data.monthly_salary) || 0;
+      // Prevent 1-rupee rounding-sum drift (e.g., Vivek VRM-033: 7196+3598+900+6297=17991 vs approved monthlyCtc=17990)
+      const authoritativeSalary = cvCtc > 0 && Math.abs(rawMs - cvCtc) <= 5 ? cvCtc : (rawMs || cvCtc);
+
+      // Respect explicit salary_scheme over SQL column DEFAULT TRUE when salary_scheme is NULL (e.g., Sherlin VRM-047)
+      const ssScheme = String(data.salary_scheme || '').trim().toUpperCase();
+      const resolvedWithPf =
+        ssScheme === 'WITHOUT_PF'
+          ? false
+          : ssScheme === 'WITH_PF'
+            ? true
+            : (resolveProfileWithPf() ?? (data.with_pf !== undefined && data.with_pf !== null ? Boolean(data.with_pf) : undefined));
+
+      return {
+        id: data.id,
+        employeeId: emp.employeeId,
+        monthlySalary: authoritativeSalary,
+        basicPercentage: Number(data.basic_percentage) || 40,
+        daPercentage: Number(data.da_percentage) || 20,
+        conveyancePercentage: Number(data.conveyance_percentage) || 5,
+        hraPercentage: Number(data.hra_percentage) || 35,
+        effectiveFrom: data.effective_from ? String(data.effective_from).slice(0, 10) : asOfDate,
+        effectiveTo: data.effective_to ? String(data.effective_to).slice(0, 10) : null,
+        isActive: Boolean(data.is_active),
+        withPf: resolvedWithPf,
+      };
+    }
+
+    // Fallback for active salaried employees who do not yet have a salary_structures row (23 live employees)
+    const pdCtc = Number(sd.monthlyCtc || 0);
+    const flatBasic = Number((emp as any).basicSalary ?? (emp as any).basic_salary ?? 0);
+    const fallbackCtc = pdCtc > 0 ? pdCtc : (flatBasic > 0 ? Math.round(flatBasic / 0.4) : 0);
+    if (fallbackCtc <= 0) return null;
+
+    return {
+      id: `profile-ctc-${emp.id}`,
+      employeeId: emp.employeeId,
+      monthlySalary: fallbackCtc,
+      basicPercentage: 40,
+      daPercentage: 20,
+      conveyancePercentage: 5,
+      hraPercentage: 35,
+      effectiveFrom: emp.joiningDate ? String(emp.joiningDate).slice(0, 10) : asOfDate,
+      effectiveTo: null,
+      isActive: true,
+      withPf: resolveProfileWithPf() ?? true,
+    };
+  }
+
+  /**
+   * Bulk-loads active salary structures for all given employees in a single SQL query
+   * to avoid N+1 database round-trips during payroll batch processing.
+   */
+  async getSalaryStructuresForEmployees(
+    employees: EmployeeRecord[],
+    asOfDate = new Date().toISOString().slice(0, 10),
+    companyId?: string
+  ): Promise<Map<string, EmployeeSalaryStructureRecord>> {
+    const result = new Map<string, EmployeeSalaryStructureRecord>();
+    if (!employees || employees.length === 0 || isUnmockedTestEnv()) return result;
+
+    const cleanCompany = companyId ? companyId.trim() : undefined;
+    const rowsByEmpUuid = new Map<string, any[]>();
+
+    try {
+      const empUuids = employees.map(e => String(e.id || '').trim()).filter(Boolean);
+      if (empUuids.length > 0) {
+        const res = cleanCompany
+          ? await query(
+              `SELECT *
+                 FROM public.salary_structures
+                WHERE company_id = $1
+                  AND is_active = TRUE
+                ORDER BY effective_from DESC, updated_at DESC NULLS LAST`,
+              [cleanCompany]
+            )
+          : await query(
+              `SELECT *
+                 FROM public.salary_structures
+                WHERE employee_id = ANY($1::uuid[])
+                  AND is_active = TRUE
+                ORDER BY effective_from DESC, updated_at DESC NULLS LAST`,
+              [empUuids]
+            );
+        for (const row of res.rows || []) {
+          const k = String(row.employee_id || '').trim().toLowerCase();
+          if (!k) continue;
+          const bucket = rowsByEmpUuid.get(k);
+          if (bucket) bucket.push(row);
+          else rowsByEmpUuid.set(k, [row]);
+        }
+      }
+    } catch {
+      // Fall back gracefully to profile-derived structures if query fails
+    }
+
+    const scopeSlug = cleanCompany ? cleanCompany.toLowerCase() : 'any';
+    for (const emp of employees) {
+      const empUuidLow = String(emp.id || '').trim().toLowerCase();
+      const rows = rowsByEmpUuid.get(empUuidLow) || [];
+      const toIso = (v: any): string | null => {
+        if (!v) return null;
+        if (v instanceof Date) return v.toISOString().slice(0, 10);
+        return String(v).slice(0, 10);
+      };
+      // Match getSalaryStructure precedence: effective_from <= asOfDate AND (effective_to IS NULL OR effective_to >= asOfDate), ordered DESC
+      let chosen = rows.find(r => {
+        const from = toIso(r.effective_from);
+        const to = toIso(r.effective_to);
+        return (!from || from <= asOfDate) && (!to || to >= asOfDate);
+      }) || null;
+      // Fallback: earliest active effective_from (matching ORDER BY effective_from ASC, updated_at DESC LIMIT 1)
+      if (!chosen && rows.length > 0) {
+        const sortedAsc = [...rows].sort((a, b) => {
+          const fa = toIso(a.effective_from) || '';
+          const fb = toIso(b.effective_from) || '';
+          if (fa !== fb) return fa.localeCompare(fb);
+          const ua = a.updated_at ? new Date(a.updated_at).getTime() : 0;
+          const ub = b.updated_at ? new Date(b.updated_at).getTime() : 0;
+          return ub - ua;
+        });
+        chosen = sortedAsc[0] || null;
+      }
+
+      const resolved = this.resolveSalaryStructureFromRow(emp, chosen, asOfDate);
+      if (resolved) {
+        result.set(emp.employeeId, resolved);
+        memoryCache.set(`ss_${scopeSlug}_${emp.employeeId.trim()}_${asOfDate}`, resolved, 30000);
+      }
+    }
+
+    return result;
+  }
+
   async getSalaryStructure(employeeId: string, asOfDate = new Date().toISOString().slice(0, 10), companyId?: string): Promise<EmployeeSalaryStructureRecord | null> {
     if (!employeeId) return null;
     const cleanId = employeeId.trim();
@@ -601,72 +755,11 @@ export class EmployeeRepository {
       data = null;
     }
 
-    const profileData = (emp as any).profile_data || {};
-    const sd = (emp as any).salaryDetails || profileData.salaryDetails || {};
-    const resolveProfileWithPf = (): boolean | undefined => {
-      const scheme = String(sd.salaryScheme || profileData.salaryScheme || '').trim().toUpperCase();
-      if (scheme === 'WITHOUT_PF') return false;
-      if (scheme === 'WITH_PF') return true;
-      if (sd.withPf !== undefined) return Boolean(sd.withPf);
-      if ((emp as any).withPf !== undefined) return Boolean((emp as any).withPf);
-      if (profileData.withPf !== undefined) return Boolean(profileData.withPf);
-      return undefined;
-    };
-
-    if (data) {
-      const cv = data.component_values && typeof data.component_values === 'object' ? data.component_values : {};
-      const cvCtc = Number(cv.monthlyCtc || 0);
-      const rawMs = Number(data.monthly_salary) || 0;
-      // Prevent 1-rupee rounding-sum drift (e.g., Vivek VRM-033: 7196+3598+900+6297=17991 vs approved monthlyCtc=17990)
-      const authoritativeSalary = cvCtc > 0 && Math.abs(rawMs - cvCtc) <= 5 ? cvCtc : (rawMs || cvCtc);
-
-      // Respect explicit salary_scheme over SQL column DEFAULT TRUE when salary_scheme is NULL (e.g., Sherlin VRM-047)
-      const ssScheme = String(data.salary_scheme || '').trim().toUpperCase();
-      const resolvedWithPf =
-        ssScheme === 'WITHOUT_PF'
-          ? false
-          : ssScheme === 'WITH_PF'
-            ? true
-            : (resolveProfileWithPf() ?? (data.with_pf !== undefined && data.with_pf !== null ? Boolean(data.with_pf) : undefined));
-
-      const struct: EmployeeSalaryStructureRecord = {
-        id: data.id,
-        employeeId: emp.employeeId,
-        monthlySalary: authoritativeSalary,
-        basicPercentage: Number(data.basic_percentage) || 40,
-        daPercentage: Number(data.da_percentage) || 20,
-        conveyancePercentage: Number(data.conveyance_percentage) || 5,
-        hraPercentage: Number(data.hra_percentage) || 35,
-        effectiveFrom: data.effective_from ? String(data.effective_from).slice(0, 10) : asOfDate,
-        effectiveTo: data.effective_to ? String(data.effective_to).slice(0, 10) : null,
-        isActive: Boolean(data.is_active),
-        withPf: resolvedWithPf,
-      };
-      memoryCache.set(cacheKey, struct, 30000);
-      return struct;
+    const resolved = this.resolveSalaryStructureFromRow(emp, data, asOfDate);
+    if (resolved) {
+      memoryCache.set(cacheKey, resolved, 30000);
     }
-
-    // Fallback for active salaried employees who do not yet have a salary_structures row (23 live employees)
-    const pdCtc = Number(sd.monthlyCtc || 0);
-    const flatBasic = Number((emp as any).basicSalary ?? (emp as any).basic_salary ?? 0);
-    const fallbackCtc = pdCtc > 0 ? pdCtc : (flatBasic > 0 ? Math.round(flatBasic / 0.4) : 0);
-    if (fallbackCtc <= 0) return null;
-
-    const synthesized: EmployeeSalaryStructureRecord = {
-      id: `profile-ctc-${emp.id}`,
-      employeeId: emp.employeeId,
-      monthlySalary: fallbackCtc,
-      basicPercentage: 40,
-      daPercentage: 20,
-      conveyancePercentage: 5,
-      hraPercentage: 35,
-      effectiveFrom: emp.joiningDate ? String(emp.joiningDate).slice(0, 10) : asOfDate,
-      effectiveTo: null,
-      isActive: true,
-      withPf: resolveProfileWithPf() ?? true,
-    };
-    memoryCache.set(cacheKey, synthesized, 30000);
-    return synthesized;
+    return resolved;
   }
 
   async saveSalaryStructure(

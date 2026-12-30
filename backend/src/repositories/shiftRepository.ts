@@ -483,20 +483,10 @@ export class ShiftRepository {
     return result;
   }
 
-  async resolveEmployeeShift(
+  resolveEmployeeShiftFromList(
     employee: { id?: string; employeeId: string; workShift?: string },
-    businessDate = new Date().toISOString().slice(0, 10),
-    companyId = 'company-a'
-  ): Promise<ShiftRecord> {
-    // Self-heal if a caller accidentally passes (employee, companyId, businessDate)
-    const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
-    let resolvedDate = businessDate;
-    let resolvedCompany = companyId;
-    if (!isoDateRe.test(String(resolvedDate || '')) && isoDateRe.test(String(resolvedCompany || ''))) {
-      resolvedDate = companyId;
-      resolvedCompany = businessDate || 'company-a';
-    }
-    const shifts = await this.getShifts(resolvedCompany, resolvedDate);
+    shifts: ShiftRecord[]
+  ): ShiftRecord {
     const empCode = String(employee.employeeId || '').trim();
     const empUuid = String(employee.id || '').trim();
     const empWorkShift = String(employee.workShift || '').trim();
@@ -544,6 +534,23 @@ export class ShiftRepository {
         color: '#0E7490',
       }
     );
+  }
+
+  async resolveEmployeeShift(
+    employee: { id?: string; employeeId: string; workShift?: string },
+    businessDate = new Date().toISOString().slice(0, 10),
+    companyId = 'company-a'
+  ): Promise<ShiftRecord> {
+    // Self-heal if a caller accidentally passes (employee, companyId, businessDate)
+    const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+    let resolvedDate = businessDate;
+    let resolvedCompany = companyId;
+    if (!isoDateRe.test(String(resolvedDate || '')) && isoDateRe.test(String(resolvedCompany || ''))) {
+      resolvedDate = companyId;
+      resolvedCompany = businessDate || 'company-a';
+    }
+    const shifts = await this.getShifts(resolvedCompany, resolvedDate);
+    return this.resolveEmployeeShiftFromList(employee, shifts);
   }
 
   async getShiftById(id: string, companyId = 'company-a'): Promise<ShiftRecord | null> {

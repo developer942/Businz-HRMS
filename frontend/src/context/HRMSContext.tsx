@@ -16,7 +16,7 @@ import {
   submitAdvanceSalaryApi,
 } from '../services/advanceSalaryService';
 import { resolveApproversForRequest } from '../utils/approvalRoutingUtils';
-import { isTaskAssignedByUser } from '../utils/taskPermissions';
+import { isTaskAssignedByUser, isTaskAssignedToUser } from '../utils/taskPermissions';
 import { isAccountsRole, isCeoOrHrRole, isCeoRole, isHrRole } from '../utils/roleAccess';
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback, ReactNode } from 'react';
 import {
@@ -989,6 +989,7 @@ interface HRMSContextType {
   updateEnhancedTask: (taskId: string, updates: Partial<Pick<TaskItemEnhanced, 'title' | 'description' | 'expectedOutput' | 'priority' | 'dueDate' | 'taskCategory'>>) => void;
   markTaskViewed: (taskId: string) => void;
   markTaskDailyReportsSeen: (taskId: string) => void;
+  refreshTasksFromServer: () => Promise<void>;
   updateAssigneeProgress: (taskId: string, assigneeId: string, progressPercentage: number, individualStatus: TaskAssigneeStatus, latestRemark?: string, completionEvidence?: TaskCompletionEvidence) => void;
   closeTask: (taskId: string, closedBy: string, closureRemarks?: string) => void;
   reopenTask: (taskId: string, reopenedBy: string, reopenReason: string) => void;
@@ -4727,8 +4728,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   });
   const [tasks, setTasks] = useState<TaskItem[]>([]);
 
-  // Ensure tasks are never self-assigned ("oru person own task assign pannakudathu")
-  // and always have normalized array fields (e.g. tasks created from mobile app or older rows).
+  // Ensure tasks always have normalized array fields (e.g. tasks created from mobile app or older rows).
   const sanitizeSelfAssignedTask = (task: TaskItemEnhanced): TaskItemEnhanced => {
     const safeAssignees = Array.isArray(task?.assignees) ? task.assignees : [];
     const safeUpdates = Array.isArray(task?.updates) ? task.updates : [];
@@ -4738,15 +4738,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const safeLinks = Array.isArray(task?.links) ? task.links : [];
     const safeTimeline = Array.isArray(task?.timeline) ? task.timeline : [];
     const safeAuditLogs = Array.isArray(task?.auditLogs) ? task.auditLogs : [];
-
-    const rawBy = (task?.assignedBy || task?.createdBy || '').toLowerCase();
-    const assignedByClean = rawBy.replace(/\s*\([^)]*\)/g, '').trim();
-
-    // Check if any assignee is the same person as assignedBy / createdBy
-    const hasSelfAssignee = safeAssignees.some(a => {
-      const aName = (a?.employeeName || '').toLowerCase().trim();
-      return aName && assignedByClean && (aName === assignedByClean || assignedByClean.startsWith(aName) || aName.startsWith(assignedByClean));
-    });
 
     const { overallStatus, overallProgress } = computeTaskOverallStatusAndProgress(
       safeAssignees,
@@ -4772,14 +4763,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       overallProgress
     };
 
-    if (hasSelfAssignee) {
-      return {
-        ...normalizedBase,
-        assignedBy: 'Velmurugan M (CEO)',
-        assignedByName: 'Velmurugan M',
-        createdBy: 'Velmurugan M (CEO)'
-      };
-    }
     const cleanName = (task?.assignedByName || task?.assignedBy || task?.createdBy || '').replace(/\s*\([^)]*\)/g, '').trim();
     return {
       ...normalizedBase,
@@ -10629,8 +10612,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   ) => {
     const today = new Date().toISOString().split('T')[0];
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    let didUpdate = false;
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      // Strictly ONLY the person who assigned the task can edit its details (all roles including CEO/HR)
+      if (!isTaskAssignedByUser(t, currentUser, employees)) return t;
+      didUpdate = true;
       const audit: TaskAuditLog = {
         id: `AUD-${Date.now()}`,
         taskId,
@@ -10655,13 +10642,15 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return updated;
     }));
 
-    addNotification({
-      title: 'Task Edited',
-      message: `Task details updated by ${currentUser.name}.`,
-      priority: 'Normal',
-      category: 'Task',
-      link: taskId
-    });
+    if (didUpdate) {
+      addNotification({
+        title: 'Task Edited',
+        message: `Task details updated by ${currentUser.name}.`,
+        priority: 'Normal',
+        category: 'Task',
+        link: taskId
+      });
+    }
   };
 
   const markTaskViewed = (taskId: string) => {
@@ -10669,12 +10658,18 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!myKey) return;
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId || (t.viewedBy || []).includes(myKey)) return t;
+      const nextViewedBy = [...(t.viewedBy || []), myKey];
+      const nextViewedAt = { ...(t.viewedAt || {}), [myKey]: new Date().toISOString() };
       const updated: TaskItemEnhanced = {
         ...t,
-        viewedBy: [...(t.viewedBy || []), myKey],
-        viewedAt: { ...(t.viewedAt || {}), [myKey]: new Date().toISOString() }
+        viewedBy: nextViewedBy,
+        viewedAt: nextViewedAt
       };
-      supabaseDirect.saveTask(updated);
+      // Only persist back to server when caller is the assigner or assignee (others are read-only).
+      // Send only read-receipt fields so a stale Web snapshot never reverts status/progress/reports saved from Mobile.
+      if (isTaskAssignedByUser(t, currentUser, employees) || isTaskAssignedToUser(t, currentUser, employees)) {
+        supabaseDirect.saveTask({ id: t.id, viewedBy: nextViewedBy, viewedAt: nextViewedAt });
+      }
       return updated;
     }));
   };
@@ -10692,9 +10687,31 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
       if (!changed) return t;
       const updated: TaskItemEnhanced = { ...t, dailyReports };
-      supabaseDirect.saveTask(updated);
+      // Only persist back to server when caller is the assigner or assignee (others are read-only).
+      // Send only dailyReports seen-state so a stale Web snapshot never reverts status/progress saved from Mobile.
+      if (isTaskAssignedByUser(t, currentUser, employees) || isTaskAssignedToUser(t, currentUser, employees)) {
+        supabaseDirect.saveTask({ id: t.id, dailyReports });
+      }
       return updated;
     }));
+  };
+
+  const refreshTasksFromServer = async (): Promise<void> => {
+    if (!authService.getToken() && !authService.getRefreshToken()) return;
+    try {
+      const rawTasks = await supabaseDirect.getTasks();
+      if (!Array.isArray(rawTasks)) return;
+      const sanitized = rawTasks.map(sanitizeSelfAssignedTask);
+      const nextFp = computeLightweightFingerprint(sanitized);
+      if (lastSyncFingerprintRef.current['enhancedTasks'] !== nextFp) {
+        lastSyncFingerprintRef.current['enhancedTasks'] = nextFp;
+        setEnhancedTasks(sanitized);
+        try {
+          const cid = authService.getActiveCompanyId();
+          localStorage.setItem(`vrm_hrms_enhanced_tasks_${cid}`, JSON.stringify(sanitized));
+        } catch { }
+      }
+    } catch { }
   };
 
   const updateAssigneeProgress = (
@@ -10877,9 +10894,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const closeTask = (taskId: string, closedBy: string, closureRemarks?: string) => {
     const today = new Date().toISOString().split('T')[0];
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    let didClose = false;
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      // Only the person assigned to the task can change its status/progress
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return t;
+      didClose = true;
 
       const newTimeline = {
         id: `TL-${Date.now()}`,
@@ -10918,13 +10939,15 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return updated;
     }));
 
-    addNotification({
-      title: 'Task Closed',
-      message: `Task has been reviewed and closed by ${closedBy}.`,
-      priority: 'Normal',
-      category: 'Task',
-      link: taskId
-    });
+    if (didClose) {
+      addNotification({
+        title: 'Task Closed',
+        message: `Task has been reviewed and closed by ${closedBy}.`,
+        priority: 'Normal',
+        category: 'Task',
+        link: taskId
+      });
+    }
   };
 
   const reopenTask = (taskId: string, reopenedBy: string, reopenReason: string) => {
@@ -10933,6 +10956,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      // Only the person assigned to the task can change its status/progress
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return t;
 
       const reopenedAssignees = (Array.isArray(t.assignees) ? t.assignees : []).map(a => {
         if (a.individualStatus === 'Completed' || a.individualStatus === 'Under Review') {
@@ -11011,6 +11036,17 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const today = new Date().toISOString().split('T')[0];
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
+    const progressMap: Record<TaskAssigneeStatus, number> = {
+      'Open': 0,
+      'Not Started': 0,
+      'Pending': 0,
+      'In Progress': 50,
+      'In Process': 50,
+      'Under Review': 90,
+      'Completed': 100,
+      'Blocked': 30
+    };
+
     const newDailyReport: TaskDailyReport = {
       id: `DLR-${Date.now()}`,
       taskId,
@@ -11023,6 +11059,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       planForTomorrow: report.planForTomorrow,
       blockersOrIssues: report.blockersOrIssues,
       hoursSpent: report.hoursSpent || 8,
+      progressPercentage: progressMap[report.processStatus] ?? 0,
       processStatus: report.processStatus,
       submittedAt: new Date().toISOString(),
       submittedTo: ['CEO', 'HR Manager', 'Assigner']
@@ -11030,17 +11067,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
-
-      const progressMap: Record<TaskAssigneeStatus, number> = {
-        'Open': 0,
-        'Not Started': 0,
-        'Pending': 0,
-        'In Progress': 50,
-        'In Process': 50,
-        'Under Review': 90,
-        'Completed': 100,
-        'Blocked': 30
-      };
 
       const taskStatusUpper = String(t.overallStatus || '').trim().toUpperCase();
       if (taskStatusUpper === 'COMPLETED' || taskStatusUpper === 'CLOSED') {
@@ -11302,6 +11328,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      if (!isTaskAssignedByUser(t, currentUser, employees) && !isTaskAssignedToUser(t, currentUser, employees)) return t;
 
       const newAudit = {
         id: `AUD-${Date.now()}`,
@@ -11339,6 +11366,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return t;
 
       const newAudit = {
         id: `AUD-${Date.now()}`,
@@ -11383,6 +11411,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return t;
 
       const newAudit: TaskAuditLog = {
         id: `AUD-${Date.now()}`,
@@ -11413,6 +11442,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return t;
 
       const targetLink = (t.links || []).find(l => l.id === linkId);
 
@@ -14481,7 +14511,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             parts.push(String(item));
             continue;
           }
-          const sig = `${item.id ?? item.employeeId ?? i}|${item.status ?? ''}|${item.updated_at ?? item.updatedAt ?? item.rowVersion ?? ''}|${item.checkIn ?? item.check_in ?? ''}|${item.checkOut ?? item.check_out ?? ''}|${item.workingHours ?? item.working_hours ?? ''}|${item.netSalary ?? item.net_salary ?? ''}|${item.read ?? ''}`;
+          const sig = `${item.id ?? item.employeeId ?? i}|${item.status ?? item.overallStatus ?? ''}|${item.updated_at ?? item.updatedAt ?? item.rowVersion ?? ''}|${item.checkIn ?? item.check_in ?? ''}|${item.checkOut ?? item.check_out ?? ''}|${item.workingHours ?? item.working_hours ?? ''}|${item.netSalary ?? item.net_salary ?? ''}|${item.read ?? ''}|${Array.isArray(item.dailyReports) ? item.dailyReports.length : ''}|${Array.isArray(item.comments) ? item.comments.length : ''}`;
           for (let j = 0; j < sig.length; j++) {
             hash = ((hash << 5) - hash + sig.charCodeAt(j)) | 0;
           }
@@ -14865,7 +14895,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             reason: l.reason || '',
             status: l.status || 'Pending',
             appliedDate: l.applied_date || l.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
-            approvedBy: l.approved_by || (l.status === 'Approved' ? 'Velmurugan R (CEO)' : l.status === 'Rejected' ? 'Pavithra R (HR Manager)' : undefined),
+            approvedBy: typeof l.approved_by === 'string' && l.approved_by.trim() ? l.approved_by.trim() : undefined,
             approvedAt: l.approved_at || (l.status !== 'Pending' ? (l.updated_at || l.created_at) : undefined),
             comment: l.comment,
             sandwichDetails: effectiveSandwichCalc,
@@ -16486,6 +16516,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       updateEnhancedTask,
       markTaskViewed,
       markTaskDailyReportsSeen,
+      refreshTasksFromServer,
       updateAssigneeProgress,
       closeTask,
       reopenTask,

@@ -1,5 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
-import { workspaceRepository, WorkspaceCaller, isSecretSettingKey } from '../repositories/workspaceRepository.js';
+import {
+  workspaceRepository,
+  WorkspaceCaller,
+  isSecretSettingKey,
+  STANDARD_EMPLOYEE_WRITABLE_SETTINGS,
+} from '../repositories/workspaceRepository.js';
 import { getRequiredModulesForSettingKey } from './dataGatewayController.js';
 import { evaluateModuleEntitlementForRequest } from '../middleware/tenantContext.js';
 
@@ -56,7 +61,7 @@ export class WorkspaceController {
   async getEmployees(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const caller = getCaller(req);
-      const rows = await workspaceRepository.getEmployees(caller.companyId);
+      const rows = await workspaceRepository.getEmployees(caller.companyId, caller);
       res.json({ success: true, data: rows });
     } catch (err) {
       next(err);
@@ -232,20 +237,11 @@ export class WorkspaceController {
           return;
         }
       }
-      const restrictedNonAdminKeys = new Set([
-        'company_info',
-        'rbac_roles_data',
-        'payroll_settings_data',
-        'payroll_settings_config',
-        'payroll_records_data',
-        'geofence_config',
-        'geofence_config_vrm',
-      ]);
-      if (!caller.isPrivileged && (restrictedNonAdminKeys.has(key) || key.startsWith('company_info_'))) {
+      if (!caller.isPrivileged && !STANDARD_EMPLOYEE_WRITABLE_SETTINGS.has(key)) {
         rejectForbidden(res, 'Administrator permissions required to update this company setting.');
         return;
       }
-      const ok = await workspaceRepository.saveCompanySetting(caller.companyId, key, req.body?.value);
+      const ok = await workspaceRepository.saveCompanySetting(caller.companyId, key, req.body?.value, caller);
       res.status(ok ? 200 : 400).json({ success: ok });
     } catch (err) {
       next(err);
@@ -328,9 +324,15 @@ export class WorkspaceController {
   async saveTask(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const caller = getCaller(req);
-      const ok = await workspaceRepository.saveTask(caller.companyId, req.body || {});
-      if (!ok) {
-        res.status(400).json({ success: false, error: { code: 'TASK_SAVE_FAILED', message: 'Invalid or unauthorized task payload.' } });
+      const result = await workspaceRepository.saveTask(caller.companyId, req.body || {}, caller);
+      if (!result.ok) {
+        res.status(result.statusCode).json({
+          success: false,
+          error: {
+            code: result.statusCode === 403 ? 'FORBIDDEN' : 'TASK_SAVE_FAILED',
+            message: result.error || 'Invalid or unauthorized task payload.',
+          },
+        });
         return;
       }
       res.json({ success: true });
@@ -458,8 +460,12 @@ export class WorkspaceController {
         rejectForbidden(res, 'Only managers or HR can approve or reject leave requests.');
         return;
       }
-      const ok = await workspaceRepository.updateLeaveRequest(caller.companyId, String(req.params.id || ''), body, caller.isPrivileged);
+      const ok = await workspaceRepository.updateLeaveRequest(caller.companyId, String(req.params.id || ''), body, caller);
       if (!ok) {
+        if (!caller.isPrivileged) {
+          rejectForbidden(res, 'You can only edit your own pending leave requests.');
+          return;
+        }
         res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Leave request not found in your company workspace.' } });
         return;
       }
@@ -523,6 +529,10 @@ export class WorkspaceController {
   async insertAttendance(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const caller = getCaller(req);
+      if (!caller.isPrivileged) {
+        rejectForbidden(res, 'Only HR or managers can directly record attendance. Use /api/v1/attendance/punch.');
+        return;
+      }
       const result = await workspaceRepository.insertAttendanceRecord(caller.companyId, req.body || {}, caller);
       res.status(result.success ? 201 : 400).json(result);
     } catch (err) {
@@ -551,6 +561,10 @@ export class WorkspaceController {
   async upsertAttendance(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const caller = getCaller(req);
+      if (!caller.isPrivileged) {
+        rejectForbidden(res, 'Only HR or managers can directly record or edit attendance. Use /api/v1/attendance/punch.');
+        return;
+      }
       const result = await workspaceRepository.upsertAttendanceRecord(caller.companyId, req.body || {}, caller);
       res.status(result.success ? 200 : 400).json(result);
     } catch (err) {
@@ -561,6 +575,10 @@ export class WorkspaceController {
   async insertFaceLog(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const caller = getCaller(req);
+      if (!caller.isPrivileged) {
+        rejectForbidden(res, 'Only HR or managers can write face logs directly. Use /api/v1/attendance/punch.');
+        return;
+      }
       const ok = await workspaceRepository.insertFaceLog(caller.companyId, req.body || {}, caller);
       res.status(ok ? 201 : 400).json({ success: ok });
     } catch (err) {
@@ -851,7 +869,7 @@ export class WorkspaceController {
         return;
       }
       const result = await workspaceRepository.insertPayrollRecord(caller.companyId, req.body || {});
-      res.status(result.success ? 200 : 400).json(result);
+      res.status(result.statusCode || (result.success ? 200 : 400)).json(result);
     } catch (err) {
       next(err);
     }

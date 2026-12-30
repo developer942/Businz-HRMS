@@ -7,28 +7,19 @@ import {
   Trash2,
   X,
   Search,
-  SlidersHorizontal,
-  RotateCcw
+  SlidersHorizontal
 } from 'lucide-react';
 import { computeDueStatus, EnhancedTask, TaskPriority } from '../../types/tasks';
 import { formatShortDateDayMonth, formatDateDayMonthYear } from '../../utils/dateUtils';
 import { preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
-import { isTaskAssignedByUser } from '../../utils/taskPermissions';
+import { isTaskAssignedByUser, isTaskAssignedByUserToOthers } from '../../utils/taskPermissions';
 
 interface Props {
   onViewTask: (taskId: string) => void;
 }
 
 export const AssignedTasks: React.FC<Props> = ({ onViewTask }) => {
-  const { enhancedTasks, currentUser, employees, departments, deleteEnhancedTask, reopenTask } = useHRMS();
-
-  const handleQuickReopen = (task: EnhancedTask, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const reason = window.prompt(`Reopen task "${task.title}"? Enter reason:`, 'Reopened for further work');
-    if (reason && reason.trim()) {
-      reopenTask(task.id, currentUser.name, reason.trim());
-    }
-  };
+  const { enhancedTasks, currentUser, employees, departments, deleteEnhancedTask } = useHRMS();
 
   const [filterStatus, setFilterStatus] = useState<'ALL' | 'OPEN' | 'IN_PROGRESS' | 'UNDER_REVIEW' | 'COMPLETED'>('ALL');
   const [filterPriority, setFilterPriority] = useState<string>('ALL');
@@ -55,53 +46,7 @@ export const AssignedTasks: React.FC<Props> = ({ onViewTask }) => {
 
   // Assigned Tasks strictly shows ONLY tasks that the logged-in user (currentUser) assigned to someone else
   const assignedTasks = useMemo(() => {
-    const myEmpRecord = employees.find(
-      e =>
-        e.employeeId === currentUser.employeeId ||
-        e.id === currentUser.id ||
-        (e.email && currentUser.email && e.email.toLowerCase() === currentUser.email.toLowerCase()) ||
-        `${e.firstName} ${e.lastName}`.trim().toLowerCase() === (currentUser.name || '').trim().toLowerCase()
-    );
-
-    const myNameClean = String(currentUser.name || '').replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
-    const myEmpFullName = myEmpRecord
-      ? `${myEmpRecord.firstName || ''} ${myEmpRecord.lastName || ''}`.trim().toLowerCase()
-      : '';
-    const isCeoUser =
-      currentUser.role === 'CEO' ||
-      currentUser.role === 'Super Admin' ||
-      (currentUser as any).designation?.toLowerCase().includes('ceo') ||
-      myNameClean.startsWith('velmurugan');
-
-    const matchesMeAsAssigner = (t: EnhancedTask) => {
-      const idCandidates = [t.assignedById, t.createdById].filter(Boolean).map(v => String(v).trim().toLowerCase());
-      const myIds = [
-        currentUser.employeeId,
-        currentUser.id,
-        myEmpRecord?.employeeId,
-        myEmpRecord?.id
-      ]
-        .filter(Boolean)
-        .map(v => String(v).trim().toLowerCase());
-
-      if (idCandidates.some(id => myIds.includes(id))) {
-        return true;
-      }
-
-      const rawNames = [t.assignedByName, t.assignedBy, t.createdBy].filter(Boolean).map(v => String(v));
-      for (const raw of rawNames) {
-        const clean = raw.replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
-        if (!clean) continue;
-        if (myNameClean && clean === myNameClean) return true;
-        if (myEmpFullName && clean === myEmpFullName) return true;
-        if (isCeoUser && (clean === 'velmurugan' || clean.startsWith('velmurugan ') || raw.toLowerCase().includes('(ceo)'))) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    return enhancedTasks.filter(t => matchesMeAsAssigner(t));
+    return enhancedTasks.filter(t => isTaskAssignedByUserToOthers(t, currentUser, employees));
   }, [enhancedTasks, currentUser, employees]);
 
   const departmentOptions = useMemo(() => {
@@ -793,30 +738,6 @@ export const AssignedTasks: React.FC<Props> = ({ onViewTask }) => {
                       </td>
                       <td style={{ padding: '12px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', flexWrap: 'nowrap' }}>
-                          {task.overallStatus !== 'OPEN' && (
-                            <button
-                              type="button"
-                              onClick={e => handleQuickReopen(task, e)}
-                              style={{
-                                padding: '5px 8px',
-                                borderRadius: '8px',
-                                border: '1px solid #FCD34D',
-                                background: '#FFFBEB',
-                                color: '#B45309',
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                whiteSpace: 'nowrap',
-                                flexShrink: 0
-                              }}
-                              title="Reopen Task"
-                            >
-                              <RotateCcw size={12} /> Reopen
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={e => {
@@ -1069,27 +990,6 @@ export const AssignedTasks: React.FC<Props> = ({ onViewTask }) => {
                   </span>
 
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                    {task.overallStatus !== 'OPEN' && (
-                      <button
-                        type="button"
-                        onClick={e => handleQuickReopen(task, e)}
-                        style={{
-                          padding: '3.5px 8px',
-                          borderRadius: '999px',
-                          border: '1px solid #FCD34D',
-                          background: '#FFFBEB',
-                          color: '#B45309',
-                          fontSize: '0.7rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '3px'
-                        }}
-                      >
-                        <RotateCcw size={11} /> Reopen
-                      </button>
-                    )}
                     <span
                       style={{
                         background: sStyle.bg,

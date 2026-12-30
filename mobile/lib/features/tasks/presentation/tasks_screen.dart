@@ -38,8 +38,11 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
     _future = ref.read(hrmsRepositoryProvider).tasks();
   }
 
-  void _reload() =>
-      setState(() => _future = ref.read(hrmsRepositoryProvider).tasks());
+  void _reload() {
+    setState(() {
+      _future = ref.read(hrmsRepositoryProvider).tasks();
+    });
+  }
 
   Future<void> _createOrEdit({Map<String, dynamic>? existing}) async {
     final saved = await showModalBottomSheet<bool>(
@@ -139,8 +142,8 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
               final sectionTasks = all.where((task) {
                 return switch (activeSection) {
                   'My Tasks' => _isTaskAssignedToUser(task, user),
-                  'Assigned' => _isTaskAssignedByUser(task, user),
-                  'Team' => true,
+                  'Assigned' => _isTaskAssignedByUserToOthers(task, user),
+                  'Team' => _isTeamTaskForUser(task, user),
                   _ => true,
                 };
               }).toList(growable: false);
@@ -156,7 +159,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                   .length;
 
               final dailyReports =
-                  _collectDailyReports(all, q, _reportStatusFilter);
+                  _collectDailyReports(all, q, _reportStatusFilter, user: user);
 
               final filteredTasks = sectionTasks.where((task) {
                 final status = _taskStatus(task).toLowerCase();
@@ -282,10 +285,16 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                                         .length,
                                     'Assigned' => all
                                         .where((t) =>
-                                            _isTaskAssignedByUser(t, user))
+                                            _isTaskAssignedByUserToOthers(
+                                                t, user))
+                                        .length,
+                                    'Team' => all
+                                        .where((t) =>
+                                            _isTeamTaskForUser(t, user))
                                         .length,
                                     'Daily Reports' =>
-                                      _collectDailyReports(all, '', 'All')
+                                      _collectDailyReports(all, '', 'All',
+                                              user: user)
                                           .length,
                                     _ => all.length,
                                   };
@@ -428,7 +437,9 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                           title: 'No tasks matching filter',
                           message: activeSection == 'Assigned'
                               ? 'Tasks you assign to colleagues will appear here.'
-                              : 'Switch status filter to "All" or tap "+" above to assign a new task.',
+                              : activeSection == 'Team'
+                                  ? 'Team tasks with multiple assignees will appear here.'
+                                  : 'Switch status filter to "All" or tap "+" above to assign a new task.',
                         ),
                       )
                     else
@@ -474,14 +485,27 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
   static List<_DailyReportFeedItem> _collectDailyReports(
     List<Map<String, dynamic>> tasks,
     String query,
-    String statusFilter,
-  ) {
+    String statusFilter, {
+    AppUser? user,
+  }) {
     final entries = <_DailyReportFeedItem>[];
     for (final task in tasks) {
-      final rawReports = task['dailyReports'];
+      final nestedData = task['task_data'];
+      final rawReports = task['dailyReports'] ??
+          (nestedData is Map ? nestedData['dailyReports'] : null);
       if (rawReports is! List) continue;
+      final canSeeTaskReports = user == null ||
+          user.isManagement ||
+          _isTaskAssignedToUser(task, user) ||
+          _isTaskAssignedByUser(task, user);
       for (final raw in rawReports.whereType<Map>()) {
         final report = Map<String, dynamic>.from(raw);
+        if (!canSeeTaskReports) {
+          final isSender = _matchesUserIdentityOrName(user, report['employeeId']) ||
+              _matchesUserIdentityOrName(user, report['employee_id']) ||
+              _matchesUserIdentityOrName(user, report['employeeName']);
+          if (!isSender) continue;
+        }
         final status =
             _first(report, ['processStatus', 'status'], 'In Progress');
         if (statusFilter != 'All' &&
@@ -877,6 +901,10 @@ class _StandaloneDailyReportSheetState
         'reportDate': DateFormat('yyyy-MM-dd').format(_reportDate),
         'employeeId': user.employeeId,
         'employeeName': user.name,
+        'employeeDepartment':
+            (user.department ?? '').trim().isNotEmpty
+                ? user.department!.trim()
+                : _first(task, ['department'], 'General'),
         'workDoneToday': _summary.text.trim(),
         'planForTomorrow': _plan.text.trim(),
         'blockersOrIssues': _blockers.text.trim(),
@@ -1318,72 +1346,19 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
     }
   }
 
-  Future<void> _quickReview(
-    String newStatus,
-    num newProgress, {
-    bool isReopen = false,
-  }) async {
-    if (_saving) return;
-    final taskId = _first(task, ['id'], '');
-    if (taskId.isEmpty) return;
-    final user = ref.read(authControllerProvider).value;
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-    final nested = task['task_data'] is Map
-        ? Map<String, dynamic>.from(task['task_data'] as Map)
-        : <String, dynamic>{...task};
-    nested['overallStatus'] = newStatus;
-    nested['overallProgress'] = newProgress;
-    nested['updatedAt'] = nowIso;
-    if (isReopen) {
-      nested['reopenedAt'] = nowIso;
-      if (user != null) {
-        nested['reopenedBy'] = user.name;
-        nested['reopenedById'] = user.employeeId;
-      }
-      final assignees = _maps(nested['assignees']);
-      if (assignees.isNotEmpty) {
-        nested['assignees'] = assignees.map((a) {
-          final copy = Map<String, dynamic>.from(a);
-          copy['individualStatus'] = newStatus;
-          copy['progressPercentage'] = newProgress;
-          copy['lastUpdatedAt'] = nowIso;
-          return copy;
-        }).toList(growable: false);
-      }
-    }
-
-    setState(() => _saving = true);
-    try {
-      await ref.read(hrmsRepositoryProvider).updateTask(
-            taskId,
-            status: newStatus,
-            progress: newProgress,
-            taskData: nested,
-          );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            isReopen
-                ? 'Task reopened and returned to In Progress.'
-                : 'Task marked as $newStatus.',
-          ),
-        ),
-      );
-      Navigator.pop(context, true);
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
   Future<void> _update({required bool dailyReport}) async {
     final currentUser = ref.read(authControllerProvider).value;
-    if (currentUser != null && _isTaskCompletedForUser(task, currentUser)) {
+    if (currentUser == null || !_isTaskAssignedToUser(task, currentUser)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Only the person assigned to this task can change its status or progress.'),
+          ),
+        );
+      }
+      return;
+    }
+    if (_isTaskCompletedForUser(task, currentUser)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -1429,6 +1404,10 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
         'reportDate': DateFormat('yyyy-MM-dd').format(now.toLocal()),
         'employeeId': user.employeeId,
         'employeeName': user.name,
+        'employeeDepartment':
+            (user.department ?? '').trim().isNotEmpty
+                ? user.department!.trim()
+                : _first(task, ['department'], 'General'),
         'workDoneToday': result['summary'],
         'planForTomorrow': result['plan'],
         'blockersOrIssues': result['blockers'],
@@ -1510,12 +1489,6 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
     final isAssigner = _isTaskAssignedByUser(task, user);
     final isAssignee = _isTaskAssignedToUser(task, user);
     final isCompletedLocked = _isTaskCompletedForUser(task, user);
-    final canReopenOrReview = user.isManagement || isAssigner;
-    final statusUpper = status.toUpperCase();
-    final isReopenable = statusUpper == 'COMPLETED' ||
-        statusUpper == 'CLOSED' ||
-        statusUpper == 'CANCELLED' ||
-        statusUpper == 'UNDER REVIEW';
 
     return FractionallySizedBox(
       heightFactor: .94,
@@ -1537,33 +1510,18 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
               StatusPill(status),
             ],
           ),
-          if (isAssigner || (canReopenOrReview && isReopenable)) ...[
+          if (isAssigner) ...[
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 6,
               children: [
-                if (isAssigner)
-                  TextButton.icon(
-                    onPressed:
-                        _saving ? null : () => widget.onEditRequested(task),
-                    icon: const Icon(Icons.edit_outlined, size: 17),
-                    label: const Text('Edit Task'),
-                  ),
-                if (canReopenOrReview &&
-                    isReopenable &&
-                    statusUpper != 'UNDER REVIEW')
-                  TextButton.icon(
-                    onPressed: _saving
-                        ? null
-                        : () => _quickReview(
-                              'IN PROGRESS',
-                              50,
-                              isReopen: true,
-                            ),
-                    icon: const Icon(Icons.replay_rounded, size: 17),
-                    label: const Text('Reopen Task'),
-                  ),
+                TextButton.icon(
+                  onPressed:
+                      _saving ? null : () => widget.onEditRequested(task),
+                  icon: const Icon(Icons.edit_outlined, size: 17),
+                  label: const Text('Edit Task'),
+                ),
               ],
             ),
           ],
@@ -1591,35 +1549,6 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
               ]),
             ),
           ),
-          if (canReopenOrReview && statusUpper == 'UNDER REVIEW') ...[
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _saving
-                        ? null
-                        : () => _quickReview(
-                              'IN PROGRESS',
-                              75,
-                              isReopen: true,
-                            ),
-                    icon: const Icon(Icons.replay_rounded, size: 18),
-                    label: const Text('Reopen'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed:
-                        _saving ? null : () => _quickReview('COMPLETED', 100),
-                    icon: const Icon(Icons.verified_outlined, size: 18),
-                    label: const Text('Approve & Close'),
-                  ),
-                ),
-              ],
-            ),
-          ],
           if (assignees.isNotEmpty) ...[
             const SizedBox(height: 18),
             _heading(context, 'Assignees (${assignees.length})'),
@@ -1661,10 +1590,7 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
                 formatDisplayDateTime(_first(
                     report, ['submittedAt', 'reportDate', 'createdAt'], '')),
               ),
-          if (attachments.isNotEmpty ||
-              isAssignee ||
-              isAssigner ||
-              user.isManagement) ...[
+          if (attachments.isNotEmpty || isAssignee) ...[
             const SizedBox(height: 16),
             Row(
               children: [
@@ -1672,7 +1598,7 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
                   child:
                       _heading(context, 'Attachments (${attachments.length})'),
                 ),
-                if (isAssignee || isAssigner || user.isManagement)
+                if (isAssignee)
                   TextButton.icon(
                     onPressed: _saving ? null : _uploadAttachment,
                     style: TextButton.styleFrom(
@@ -1712,25 +1638,27 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
               formatDisplayDateTime(
                   _first(comment, ['createdAt', 'updatedAt'], '')),
             ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _commentCtrl,
-                  enabled: !_saving,
-                  decoration: const InputDecoration(
-                    hintText: 'Add a quick comment…',
+          if (isAssignee || isAssigner) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _commentCtrl,
+                    enabled: !_saving,
+                    decoration: const InputDecoration(
+                      hintText: 'Add a quick comment…',
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              IconButton.filled(
-                onPressed: _saving ? null : _postComment,
-                icon: const Icon(Icons.send_rounded, size: 19),
-              ),
-            ],
-          ),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  onPressed: _saving ? null : _postComment,
+                  icon: const Icon(Icons.send_rounded, size: 19),
+                ),
+              ],
+            ),
+          ],
           if (isAssignee && !isCompletedLocked) ...[
             const SizedBox(height: 20),
             Row(
@@ -2608,7 +2536,7 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
           DateTime.tryParse(_first(existing, ['dueDate', 'due_date'], ''));
       if (parsedDue != null) _due = parsedDue;
     }
-    _employees = ref.read(hrmsRepositoryProvider).employees(activeOnly: true);
+    _employees = ref.read(hrmsRepositoryProvider).assignableEmployees();
   }
 
   void _hydrateFromEmployees(List<Map<String, dynamic>> employees) {
@@ -2699,6 +2627,16 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
       final selected = _selectedEmployees.isEmpty
           ? <Map<String, dynamic>>[_assignee!]
           : _selectedEmployees;
+      if (!_isEdit &&
+          (_isEmployeeCurrentUser(_assignee!, user) ||
+              selected.any((e) => _isEmployeeCurrentUser(e, user)))) {
+        setState(() {
+          _error =
+              'You cannot assign a task to yourself. Please select another team member.';
+          _saving = false;
+        });
+        return;
+      }
       final existingAssigneesById = <String, Map<String, dynamic>>{};
       if (_isEdit) {
         final rawExisting = widget.existingTask?['task_data'] is Map
@@ -2742,11 +2680,18 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
 
       if (_isEdit) {
         final existing = widget.existingTask!;
+        if (!_isTaskAssignedByUser(existing, user)) {
+          setState(() {
+            _error = 'Only the person who assigned this task can edit its details.';
+            _saving = false;
+          });
+          return;
+        }
         final taskId = _first(existing, ['id'], '');
         final nested = existing['task_data'] is Map
             ? Map<String, dynamic>.from(existing['task_data'] as Map)
             : <String, dynamic>{...existing};
-        final nextStatus = draft ? 'DRAFT' : _taskStatus(existing);
+        final nextStatus = _taskStatus(existing);
         final nextProgress = num.tryParse(
                 '${existing['overallProgress'] ?? existing['overall_progress'] ?? 0}') ??
             0;
@@ -2797,7 +2742,10 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
           'title': _title.text.trim(),
           'description': _description.text.trim(),
           'assignedBy': user.employeeId,
+          'assignedById': user.employeeId,
           'assignedByName': user.name,
+          'createdBy': user.name,
+          'createdById': user.employeeId,
           'responsiblePersonId': employeeId,
           'responsiblePersonName': employeeName,
           'department': department,
@@ -2856,13 +2804,19 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
     );
     if (selected == null) return;
     setState(() {
+      final previousCode =
+          _assignee == null ? '' : _employeeCode(_assignee!).toLowerCase();
       _assignee = selected;
       final department = (selected['department'] ?? '').toString().trim();
       if (department.isNotEmpty) _department = department;
-      final code = _employeeCode(selected);
+      final code = _employeeCode(selected).toLowerCase();
       _selectedEmployees = [
         selected,
-        ..._selectedEmployees.where((item) => _employeeCode(item) != code),
+        ..._selectedEmployees.where((item) {
+          final itemCode = _employeeCode(item).toLowerCase();
+          return itemCode != code &&
+              (previousCode.isEmpty || itemCode != previousCode);
+        }),
       ];
       _error = null;
     });
@@ -2941,15 +2895,23 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
                           error: snapshot.error!,
                           onRetry: () => setState(() => _employees = ref
                               .read(hrmsRepositoryProvider)
-                              .employees(activeOnly: true)),
+                              .assignableEmployees()),
                         );
                       }
-                      final employees = (snapshot.data ?? const [])
+                      final currentUser =
+                          ref.read(authControllerProvider).value;
+                      final allActiveEmployees = (snapshot.data ?? const [])
                           .where((employee) =>
                               _employeeCode(employee).isNotEmpty &&
                               _employeeDisplayName(employee).isNotEmpty)
                           .toList(growable: false);
-                      _hydrateFromEmployees(employees);
+                      _hydrateFromEmployees(allActiveEmployees);
+                      final employees = currentUser == null || _isEdit
+                          ? allActiveEmployees
+                          : allActiveEmployees
+                              .where((employee) => !_isEmployeeCurrentUser(
+                                  employee, currentUser))
+                              .toList(growable: false);
                       final departments = employees
                           .map((employee) =>
                               (employee['department'] ?? '').toString().trim())
@@ -3367,42 +3329,95 @@ bool _matchesUserIdentityOrName(AppUser user, dynamic raw) {
   return stripped == myName;
 }
 
-bool _isTaskAssignedToUser(Map<String, dynamic> task, AppUser user) {
-  if (_matchesUserIdentityOrName(user, task['responsiblePersonId']) ||
-      _matchesUserIdentityOrName(user, task['responsible_person_id']) ||
-      _matchesUserIdentityOrName(user, task['responsiblePersonName']) ||
-      _matchesUserIdentityOrName(user, task['responsible_person_name'])) {
-    return true;
-  }
-  final assignees = task['assignees'];
-  if (assignees is List) {
-    for (final a in assignees) {
-      if (a is String && _matchesUserIdentityOrName(user, a)) return true;
-      if (a is Map &&
-          (_matchesUserIdentityOrName(user, a['employeeId']) ||
-              _matchesUserIdentityOrName(user, a['employee_id']) ||
-              _matchesUserIdentityOrName(user, a['employeeName']) ||
-              _matchesUserIdentityOrName(user, a['name']))) {
-        return true;
-      }
-    }
-  }
-  final assignedEmps = task['assignedEmployees'];
-  if (assignedEmps is List) {
-    if (assignedEmps.any((e) => _matchesUserIdentityOrName(user, e))) {
-      return true;
-    }
+bool _isEmployeeCurrentUser(Map<String, dynamic> employee, AppUser user) {
+  return _matchesUserIdentityOrName(user, _employeeCode(employee)) ||
+      _matchesUserIdentityOrName(user, employee['id']) ||
+      _matchesUserIdentityOrName(user, employee['email']) ||
+      _matchesUserIdentityOrName(user, _employeeDisplayName(employee));
+}
+
+bool _matchesAssigneeEntry(dynamic entry, AppUser user) {
+  if (entry is String) return _matchesUserIdentityOrName(user, entry);
+  if (entry is Map) {
+    return _matchesUserIdentityOrName(user, entry['employeeId']) ||
+        _matchesUserIdentityOrName(user, entry['employee_id']) ||
+        _matchesUserIdentityOrName(user, entry['id']) ||
+        _matchesUserIdentityOrName(user, entry['employeeEmail']) ||
+        _matchesUserIdentityOrName(user, entry['email']) ||
+        _matchesUserIdentityOrName(user, entry['employeeName']) ||
+        _matchesUserIdentityOrName(user, entry['name']);
   }
   return false;
 }
 
+bool _isTaskAssignedToUser(Map<String, dynamic> task, AppUser user) {
+  final assignees = task['assignees'];
+  if (assignees is List && assignees.isNotEmpty) {
+    return assignees.any((a) => _matchesAssigneeEntry(a, user));
+  }
+  final assignedEmps = task['assignedEmployees'];
+  if (assignedEmps is List && assignedEmps.isNotEmpty) {
+    return assignedEmps.any((e) => _matchesAssigneeEntry(e, user));
+  }
+  return _matchesUserIdentityOrName(user, task['responsiblePersonId']) ||
+      _matchesUserIdentityOrName(user, task['responsible_person_id']) ||
+      _matchesUserIdentityOrName(user, task['responsiblePersonName']) ||
+      _matchesUserIdentityOrName(user, task['responsible_person_name']);
+}
+
 bool _isTaskAssignedByUser(Map<String, dynamic> task, AppUser user) =>
+    _matchesUserIdentityOrName(user, task['assignedById']) ||
+    _matchesUserIdentityOrName(user, task['assigned_by_id']) ||
     _matchesUserIdentityOrName(user, task['assignedBy']) ||
     _matchesUserIdentityOrName(user, task['assigned_by']) ||
     _matchesUserIdentityOrName(user, task['assignedByName']) ||
     _matchesUserIdentityOrName(user, task['assigned_by_name']) ||
     _matchesUserIdentityOrName(user, task['createdById']) ||
+    _matchesUserIdentityOrName(user, task['created_by_id']) ||
+    _matchesUserIdentityOrName(user, task['createdBy']) ||
     _matchesUserIdentityOrName(user, task['created_by']);
+
+bool _isTeamTask(Map<String, dynamic> task) {
+  final assignmentType =
+      _first(task, ['assignmentType', 'assignment_type'], '').toLowerCase();
+  if (assignmentType == 'team') return true;
+  final assignees = task['assignees'];
+  if (assignees is List && assignees.length > 1) return true;
+  final assignedEmps = task['assignedEmployees'];
+  if (assignedEmps is List && assignedEmps.length > 1) return true;
+  return false;
+}
+
+bool _isTeamTaskForUser(Map<String, dynamic> task, AppUser user) {
+  if (!_isTeamTask(task)) return false;
+  if (user.isManagement) return true;
+  return _isTaskAssignedToUser(task, user) ||
+      _isTaskAssignedByUser(task, user);
+}
+
+bool _isTaskAssignedByUserToOthers(Map<String, dynamic> task, AppUser user) {
+  if (!_isTaskAssignedByUser(task, user)) return false;
+  final assignees = task['assignees'];
+  if (assignees is List && assignees.isNotEmpty) {
+    return assignees.any((a) => !_matchesAssigneeEntry(a, user));
+  }
+  final assignedEmps = task['assignedEmployees'];
+  if (assignedEmps is List && assignedEmps.isNotEmpty) {
+    return assignedEmps.any((e) => !_matchesAssigneeEntry(e, user));
+  }
+  final hasResp =
+      _first(task, [
+        'responsiblePersonId',
+        'responsible_person_id',
+        'responsiblePersonName',
+        'responsible_person_name',
+      ], '').isNotEmpty;
+  if (!hasResp) return false;
+  return !(_matchesUserIdentityOrName(user, task['responsiblePersonId']) ||
+      _matchesUserIdentityOrName(user, task['responsible_person_id']) ||
+      _matchesUserIdentityOrName(user, task['responsiblePersonName']) ||
+      _matchesUserIdentityOrName(user, task['responsible_person_name']));
+}
 
 String _taskStatus(Map<String, dynamic> task) =>
     _first(task, ['overallStatus', 'overall_status', 'status'], 'OPEN');

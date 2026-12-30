@@ -50,8 +50,8 @@ const resolveApproverDisplay = (row: any): string | undefined => {
         : joinedRole || 'CEO';
     return joinedName.includes('(') ? joinedName : `${joinedName} (${tag})`;
   }
-  if (row.status === 'Approved' || row.status === 'Reimbursed') {
-    return row.approved_by_role ? `By ${row.approved_by_role}` : 'Velmurugan M (CEO)';
+  if (row.status === 'Approved' || row.status === 'Reimbursed' || row.status === 'Rejected') {
+    return row.approved_by_role ? `By ${row.approved_by_role}` : 'Reviewed';
   }
   return undefined;
 };
@@ -83,6 +83,7 @@ const mapExpense = (row: any) => ({
   paymentProofPath: row.payment_proof_path || undefined,
   hasPaymentProof: row.has_payment_proof !== undefined ? Boolean(row.has_payment_proof) : Boolean(row.payment_proof_path),
   disbursementRemarks: row.disbursement_remarks || undefined,
+  rejectionReason: row.status === 'Rejected' ? (row.disbursement_remarks || undefined) : undefined,
 });
 
 export class ExpenseRepository {
@@ -231,12 +232,57 @@ export class ExpenseRepository {
     });
   }
 
+  private async resolveApproverEmployeeUuid(
+    client: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> },
+    companyId?: string,
+    approvedById?: string,
+    actorHint?: { employeeCode?: string; email?: string }
+  ): Promise<string | null> {
+    const cleanId = String(approvedById || '').trim();
+    const isUuid = /^[0-9a-f-]{36}$/i.test(cleanId);
+    const code = String(actorHint?.employeeCode || (!isUuid ? cleanId : '')).trim();
+    const email = String(actorHint?.email || '').trim();
+
+    if (isUuid) {
+      const byUuid = await client.query(
+        companyId
+          ? `SELECT id FROM public.employees WHERE id = $1::uuid AND company_id = $2 LIMIT 1`
+          : `SELECT id FROM public.employees WHERE id = $1::uuid LIMIT 1`,
+        companyId ? [cleanId, companyId] : [cleanId]
+      );
+      if (byUuid.rows[0]?.id) return String(byUuid.rows[0].id);
+    }
+
+    if (code) {
+      const byCode = await client.query(
+        companyId
+          ? `SELECT id FROM public.employees WHERE LOWER(employee_id) = LOWER($1) AND company_id = $2 LIMIT 1`
+          : `SELECT id FROM public.employees WHERE LOWER(employee_id) = LOWER($1) LIMIT 1`,
+        companyId ? [code, companyId] : [code]
+      );
+      if (byCode.rows[0]?.id) return String(byCode.rows[0].id);
+    }
+
+    if (email) {
+      const byEmail = await client.query(
+        companyId
+          ? `SELECT id FROM public.employees WHERE LOWER(email::text) = LOWER($1) AND company_id = $2 LIMIT 1`
+          : `SELECT id FROM public.employees WHERE LOWER(email::text) = LOWER($1) LIMIT 1`,
+        companyId ? [email, companyId] : [email]
+      );
+      if (byEmail.rows[0]?.id) return String(byEmail.rows[0].id);
+    }
+
+    return null;
+  }
+
   async approve(
     expenseId: string,
     approvedById?: string,
     approvedByName?: string,
     approvedByRole?: string,
-    companyId?: string
+    companyId?: string,
+    actorHint?: { employeeCode?: string; email?: string }
   ) {
     await ensureExpenseAuditSchema();
     return withTransaction(async (client) => {
@@ -244,7 +290,7 @@ export class ExpenseRepository {
         `SELECT e.id, e.employee_id, e.status, emp.company_id
            FROM expenses e
            LEFT JOIN employees emp ON emp.id = e.employee_id
-          WHERE e.id = $1 FOR UPDATE`,
+          WHERE e.id = $1 FOR UPDATE OF e`,
         [expenseId]
       );
       if (!existing.rowCount) throw new Error('Expense claim not found');
@@ -254,36 +300,55 @@ export class ExpenseRepository {
       if (existing.rows[0].status === 'Approved' || existing.rows[0].status === 'Reimbursed') {
         throw new Error('Expense claim is already approved');
       }
-      const validUuid = approvedById && /^[0-9a-f-]{36}$/i.test(approvedById) ? approvedById : null;
-      if (validUuid && String(existing.rows[0].employee_id) === validUuid) {
+      const approverEmpUuid = await this.resolveApproverEmployeeUuid(
+        client,
+        companyId || existing.rows[0].company_id,
+        approvedById,
+        actorHint
+      );
+      if (
+        (approverEmpUuid && String(existing.rows[0].employee_id) === approverEmpUuid) ||
+        (approvedById && String(existing.rows[0].employee_id) === String(approvedById))
+      ) {
         throw new Error('Self-approval of your own expense claim is not permitted');
       }
 
-      const updated = await client.query(
-        `UPDATE expenses
-         SET status = 'Approved',
-             ${validUuid ? 'approved_by = $2,' : ''}
-             approved_by_name = $${validUuid ? 3 : 2},
-             approved_by_role = $${validUuid ? 4 : 3},
-             approved_at = NOW(),
-             updated_at = NOW()
-         WHERE id = $1
-         RETURNING *`,
-        validUuid
-          ? [expenseId, validUuid, approvedByName || null, approvedByRole || null]
-          : [expenseId, approvedByName || null, approvedByRole || null]
-      );
+      const updated = approverEmpUuid
+        ? await client.query(
+            `UPDATE expenses
+             SET status = 'Approved',
+                 approved_by = $2,
+                 approved_by_name = $3,
+                 approved_by_role = $4,
+                 approved_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [expenseId, approverEmpUuid, approvedByName || null, approvedByRole || null]
+          )
+        : await client.query(
+            `UPDATE expenses
+             SET status = 'Approved',
+                 approved_by_name = $2,
+                 approved_by_role = $3,
+                 approved_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [expenseId, approvedByName || null, approvedByRole || null]
+          );
       return updated.rows[0];
     });
   }
 
   async reject(
     expenseId: string,
-    _rejectionReason: string,
+    rejectionReason: string,
     approvedById?: string,
     approvedByName?: string,
     approvedByRole?: string,
-    companyId?: string
+    companyId?: string,
+    actorHint?: { employeeCode?: string; email?: string }
   ) {
     await ensureExpenseAuditSchema();
     return withTransaction(async (client) => {
@@ -291,7 +356,7 @@ export class ExpenseRepository {
         `SELECT e.id, e.status, emp.company_id
            FROM expenses e
            LEFT JOIN employees emp ON emp.id = e.employee_id
-          WHERE e.id = $1 FOR UPDATE`,
+          WHERE e.id = $1 FOR UPDATE OF e`,
         [expenseId]
       );
       if (!existing.rowCount) throw new Error('Expense claim not found');
@@ -302,22 +367,40 @@ export class ExpenseRepository {
         throw new Error('Cannot reject an expense claim that has already been reimbursed');
       }
 
-      const validUuid = approvedById && /^[0-9a-f-]{36}$/i.test(approvedById) ? approvedById : null;
-
-      const updated = await client.query(
-        `UPDATE expenses
-         SET status = 'Rejected',
-             ${validUuid ? 'approved_by = $2,' : ''}
-             approved_by_name = $${validUuid ? 3 : 2},
-             approved_by_role = $${validUuid ? 4 : 3},
-             approved_at = NOW(),
-             updated_at = NOW()
-         WHERE id = $1
-         RETURNING *`,
-        validUuid
-          ? [expenseId, validUuid, approvedByName || null, approvedByRole || null]
-          : [expenseId, approvedByName || null, approvedByRole || null]
+      const approverEmpUuid = await this.resolveApproverEmployeeUuid(
+        client,
+        companyId || existing.rows[0].company_id,
+        approvedById,
+        actorHint
       );
+      const cleanReason = String(rejectionReason || '').trim() || null;
+
+      const updated = approverEmpUuid
+        ? await client.query(
+            `UPDATE expenses
+             SET status = 'Rejected',
+                 approved_by = $2,
+                 approved_by_name = $3,
+                 approved_by_role = $4,
+                 disbursement_remarks = $5,
+                 approved_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [expenseId, approverEmpUuid, approvedByName || null, approvedByRole || null, cleanReason]
+          )
+        : await client.query(
+            `UPDATE expenses
+             SET status = 'Rejected',
+                 approved_by_name = $2,
+                 approved_by_role = $3,
+                 disbursement_remarks = $4,
+                 approved_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [expenseId, approvedByName || null, approvedByRole || null, cleanReason]
+          );
       return updated.rows[0];
     });
   }
@@ -341,7 +424,7 @@ export class ExpenseRepository {
         `SELECT e.id, e.amount, e.status, emp.company_id
            FROM expenses e
            LEFT JOIN employees emp ON emp.id = e.employee_id
-          WHERE e.id = $1 FOR UPDATE`,
+          WHERE e.id = $1 FOR UPDATE OF e`,
         [expenseId]
       );
       if (!existing.rowCount) throw new Error('Expense claim not found');

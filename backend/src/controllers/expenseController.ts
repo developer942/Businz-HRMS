@@ -127,7 +127,14 @@ export const approveExpenseClaim = async (req: Request, res: Response, next: Nex
     const approvedById = req.user?.id || req.user?.employeeId;
     const { display, roleLabel } = formatApproverWithRole(req.user);
     const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
-    const expense = await expenseRepository.approve(id, approvedById, display, roleLabel, companyId);
+    const expense = await expenseRepository.approve(
+      id,
+      approvedById,
+      display,
+      roleLabel,
+      companyId,
+      { employeeCode: req.user?.employeeId, email: req.user?.email }
+    );
     res.json({ success: true, data: expense, message: 'Expense claim approved.' });
   } catch (error: any) {
     res.status(400).json({ success: false, error: { code: 'APPROVAL_FAILED', message: error.message || 'Approval failed.', details: [] } });
@@ -150,7 +157,15 @@ export const rejectExpenseClaim = async (req: Request, res: Response, next: Next
     const approvedById = req.user?.id || req.user?.employeeId;
     const { display, roleLabel } = formatApproverWithRole(req.user);
     const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
-    const expense = await expenseRepository.reject(id, rejectionReason.trim(), approvedById, display, roleLabel, companyId);
+    const expense = await expenseRepository.reject(
+      id,
+      rejectionReason.trim(),
+      approvedById,
+      display,
+      roleLabel,
+      companyId,
+      { employeeCode: req.user?.employeeId, email: req.user?.email }
+    );
     res.json({ success: true, data: expense, message: 'Expense claim rejected.' });
   } catch (error: any) {
     res.status(400).json({ success: false, error: { code: 'REJECTION_FAILED', message: error.message || 'Rejection failed.', details: [] } });
