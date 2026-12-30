@@ -563,7 +563,7 @@ export class AttendanceRepository {
     return { authorized: false };
   }
 
-  async getAll(filters?: { date?: string; sinceDate?: string; employeeId?: string; status?: string; companyId?: string }): Promise<AttendanceLogRecord[]> {
+  async getAll(filters?: { date?: string; sinceDate?: string; untilDate?: string; employeeId?: string; status?: string; companyId?: string }): Promise<AttendanceLogRecord[]> {
     // 1. Fast direct PostgreSQL query (avoids pulling entire attendance_records table with base64 photos over PostgREST)
     try {
       const conditions: string[] = [];
@@ -578,6 +578,10 @@ export class AttendanceRepository {
       if (filters?.sinceDate) {
         params.push(filters.sinceDate);
         conditions.push(`(ar.date >= $${params.length}::date OR ar.shift_date >= $${params.length}::date)`);
+      }
+      if (filters?.untilDate) {
+        params.push(filters.untilDate);
+        conditions.push(`(ar.date <= $${params.length}::date OR ar.shift_date <= $${params.length}::date)`);
       }
       if (filters?.status) {
         params.push(filters.status);

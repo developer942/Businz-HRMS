@@ -37,7 +37,7 @@ export class OvertimeRepository {
   async getAllOvertime(companyId?: string): Promise<OvertimeModel[]> {
     const cleanCompany = String(companyId || '').trim() || 'company-a';
     const keys = cleanCompany !== 'company-a'
-      ? [`overtime_records_data:${cleanCompany}`, `overtime_requests_data:${cleanCompany}`]
+      ? [`overtime_records_data:${cleanCompany}`, `overtime_requests_data:${cleanCompany}`, 'overtime_records_data', 'overtime_requests_data']
       : ['overtime_records_data', 'overtime_requests_data'];
 
     // Prefer direct authoritative PostgreSQL read first
@@ -64,7 +64,9 @@ export class OvertimeRepository {
           }
         }
       }
-      if (merged.length > 0) return merged;
+      // Direct PostgreSQL succeeded authoritatively — return immediately (even if empty)
+      // instead of hanging on retired Supabase HTTP fallbacks.
+      return merged;
     } catch (err: any) {
       console.warn('[OvertimeRepository] Direct PG read error in getAllOvertime:', err?.message || err);
     }
@@ -98,6 +100,9 @@ export class OvertimeRepository {
     const policyKey = cleanCompany !== 'company-a' ? `overtime_policy_data:${cleanCompany}` : 'overtime_policy_data';
     const deptKey = cleanCompany !== 'company-a' ? `department_ot_policies_data:${cleanCompany}` : 'department_ot_policies_data';
     const empKey = cleanCompany !== 'company-a' ? `employee_ot_policies_data:${cleanCompany}` : 'employee_ot_policies_data';
+    const queryKeys = cleanCompany !== 'company-a'
+      ? [policyKey, deptKey, empKey, 'overtime_policy_data', 'department_ot_policies_data', 'employee_ot_policies_data']
+      : [policyKey, deptKey, empKey];
 
     let overtimePolicy: any | null = null;
     let departmentOtPolicies: any[] = [];
@@ -109,19 +114,24 @@ export class OvertimeRepository {
            FROM public.company_settings
           WHERE setting_key = ANY($1::text[])
             AND company_id = $2`,
-        [[policyKey, deptKey, empKey], cleanCompany]
+        [queryKeys, cleanCompany]
       );
-      for (const row of res.rows || []) {
-        if (row.setting_key === policyKey && row.setting_val && typeof row.setting_val === 'object') {
-          overtimePolicy = row.setting_val;
-        }
-        if (row.setting_key === deptKey && Array.isArray(row.setting_val)) {
-          departmentOtPolicies = row.setting_val;
-        }
-        if (row.setting_key === empKey && Array.isArray(row.setting_val)) {
-          employeeOtPolicies = row.setting_val;
-        }
-      }
+      const rows = res.rows || [];
+      const pickObj = (primary: string, fallback: string) => {
+        const p = rows.find(r => r.setting_key === primary && r.setting_val && typeof r.setting_val === 'object');
+        if (p) return p.setting_val;
+        const f = rows.find(r => r.setting_key === fallback && r.setting_val && typeof r.setting_val === 'object');
+        return f ? f.setting_val : null;
+      };
+      const pickArr = (primary: string, fallback: string) => {
+        const p = rows.find(r => r.setting_key === primary && Array.isArray(r.setting_val) && r.setting_val.length > 0);
+        if (p) return p.setting_val;
+        const f = rows.find(r => r.setting_key === fallback && Array.isArray(r.setting_val) && r.setting_val.length > 0);
+        return f ? f.setting_val : [];
+      };
+      overtimePolicy = pickObj(policyKey, 'overtime_policy_data');
+      departmentOtPolicies = pickArr(deptKey, 'department_ot_policies_data');
+      employeeOtPolicies = pickArr(empKey, 'employee_ot_policies_data');
     } catch (err: any) {
       console.warn('[OvertimeRepository] Error loading company_settings OT policies:', err?.message || err);
     }
@@ -178,16 +188,16 @@ export class OvertimeRepository {
     return { overtimePolicy, departmentOtPolicies, employeeOtPolicies };
   }
 
-  async getApprovedOvertimeForMonth(
+  filterApprovedOvertimeForMonth(
+    all: OvertimeModel[],
     employeeId: string,
     month: number,
     year: number,
-    options?: { employeeUuid?: string; companyId?: string; includePaid?: boolean }
-  ): Promise<OvertimeModel[]> {
+    options?: { employeeUuid?: string; includePaid?: boolean }
+  ): OvertimeModel[] {
     if (isCeoOrOwnerEmployee({ employeeId })) {
       return [];
     }
-    const all = await this.getAllOvertime(options?.companyId);
     const monthPrefix = `${year}-${String(month).padStart(2, '0')}`;
     const targetCode = employeeId.toLowerCase().trim();
     const targetUuid = String(options?.employeeUuid || '').toLowerCase().trim();
@@ -215,6 +225,19 @@ export class OvertimeRepository {
 
       return String(ot.date || '').trim().startsWith(monthPrefix);
     });
+  }
+
+  async getApprovedOvertimeForMonth(
+    employeeId: string,
+    month: number,
+    year: number,
+    options?: { employeeUuid?: string; companyId?: string; includePaid?: boolean }
+  ): Promise<OvertimeModel[]> {
+    if (isCeoOrOwnerEmployee({ employeeId })) {
+      return [];
+    }
+    const all = await this.getAllOvertime(options?.companyId);
+    return this.filterApprovedOvertimeForMonth(all, employeeId, month, year, options);
   }
 
   async createOvertime(

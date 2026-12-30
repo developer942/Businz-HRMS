@@ -1116,6 +1116,156 @@ export class AdvanceSalaryRepository {
   }
 
   /**
+   * Applies multiple payroll advance/loan repayments in a single PostgreSQL transaction
+   * and performs at most ONE legacy company_settings mirror at the end (eliminates 3x listAll() per employee).
+   */
+  async addRepaymentsBatch(
+    entries: Array<{
+      record: AdvanceSalaryRecord;
+      repayment: AdvanceManualRepayment & { installmentNumber?: number; idempotencyKey?: string };
+      auditLog: AdvanceAuditLogEntry;
+    }>,
+    companyId: string
+  ): Promise<{ appliedCount: number; skippedDuplicates: number; appliedAdvanceIds: string[] }> {
+    const cleanCompany = normalizeCompanyId(companyId);
+    if (!entries || entries.length === 0) {
+      return { appliedCount: 0, skippedDuplicates: 0, appliedAdvanceIds: [] };
+    }
+
+    const hasRelational = await hasRelationalAdvanceTable();
+    if (!hasRelational) {
+      let appliedCount = 0;
+      let skippedDuplicates = 0;
+      const appliedAdvanceIds: string[] = [];
+      for (const entry of entries) {
+        const res = await this.addRepayment(entry.record, entry.repayment, entry.auditLog);
+        if (res.alreadyRecorded) skippedDuplicates += 1;
+        else {
+          appliedCount += 1;
+          appliedAdvanceIds.push(entry.record.id);
+        }
+      }
+      return { appliedCount, skippedDuplicates, appliedAdvanceIds };
+    }
+
+    let appliedCount = 0;
+    let skippedDuplicates = 0;
+    const appliedAdvanceIds: string[] = [];
+
+    await withTransaction(async (client) => {
+      // Pre-check existing repayments for this payroll period in ONE query
+      const advanceIds = Array.from(new Set(entries.map(e => e.record.id)));
+      const periods = Array.from(new Set(entries.map(e => e.repayment.payrollPeriod).filter(Boolean) as string[]));
+      const existingKeys = new Set<string>();
+      if (advanceIds.length > 0 && periods.length > 0) {
+        const dupRes = await client.query<{ advance_id: string; payroll_period: string; idempotency_key: string | null }>(
+          `SELECT advance_id, payroll_period, idempotency_key
+             FROM public.advance_salary_repayments
+            WHERE advance_id = ANY($1::text[])
+              AND repayment_type = 'PAYROLL'
+              AND payroll_period = ANY($2::text[])`,
+          [advanceIds, periods]
+        );
+        for (const r of dupRes.rows || []) {
+          existingKeys.add(`${r.advance_id}|${r.payroll_period}`);
+          if (r.idempotency_key) existingKeys.add(`idem:${r.advance_id}|${r.idempotency_key}`);
+        }
+      }
+
+      for (const { record, repayment, auditLog } of entries) {
+        const pKey = `${record.id}|${repayment.payrollPeriod || ''}`;
+        const iKey = repayment.idempotencyKey ? `idem:${record.id}|${repayment.idempotencyKey}` : '';
+        if (existingKeys.has(pKey) || (iKey && existingKeys.has(iKey))) {
+          skippedDuplicates += 1;
+          continue;
+        }
+
+        const insertRes = await client.query(
+          `INSERT INTO public.advance_salary_repayments (
+            id, company_id, advance_id, repayment_type, amount, repayment_date,
+            payroll_period, payroll_batch_id, installment_number, payment_mode,
+            reference_number, recorded_by, notes, idempotency_key
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+          ON CONFLICT DO NOTHING
+          RETURNING id`,
+          [
+            repayment.id,
+            record.companyId || cleanCompany,
+            record.id,
+            repayment.repaymentType || 'PAYROLL',
+            roundMoney(repayment.amount),
+            repayment.repaymentDate,
+            repayment.payrollPeriod ?? null,
+            repayment.payrollBatchId ?? null,
+            repayment.installmentNumber ?? null,
+            repayment.paymentMode,
+            repayment.referenceNumber ?? null,
+            repayment.recordedBy,
+            repayment.notes ?? null,
+            repayment.idempotencyKey ?? null,
+          ]
+        );
+
+        if (insertRes.rows.length === 0) {
+          skippedDuplicates += 1;
+          continue;
+        }
+
+        existingKeys.add(pKey);
+        if (iKey) existingKeys.add(iKey);
+        appliedCount += 1;
+        appliedAdvanceIds.push(record.id);
+
+        const reconciled = reconcileAdvanceRecord({
+          ...record,
+          repayments: [...record.repayments, repayment],
+        });
+
+        await client.query(
+          `UPDATE public.advance_salary_requests
+              SET repaid_amount = $2,
+                  outstanding_balance = $3,
+                  status = $4,
+                  repayment_schedule = $5::jsonb,
+                  updated_at = NOW()
+            WHERE id = $1`,
+          [
+            reconciled.id,
+            reconciled.repaidAmount,
+            reconciled.outstandingBalance,
+            reconciled.status,
+            JSON.stringify(reconciled.repaymentSchedule),
+          ]
+        );
+
+        await client.query(
+          `INSERT INTO public.advance_salary_audit_logs
+            (id, company_id, advance_id, action, performed_by, performed_by_role, previous_value, new_value, notes)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            auditLog.id,
+            record.companyId || cleanCompany,
+            record.id,
+            auditLog.action,
+            auditLog.performedBy,
+            auditLog.performedByRole,
+            auditLog.previousValue ?? null,
+            auditLog.newValue ?? null,
+            auditLog.notes ?? null,
+          ]
+        );
+      }
+    });
+
+    if (appliedCount > 0) {
+      await this.mirrorAllToLegacySettings(cleanCompany);
+    }
+
+    return { appliedCount, skippedDuplicates, appliedAdvanceIds };
+  }
+
+  /**
    * Continuously reconciles legacy company_settings.loan_records_data entries into
    * public.advance_salary_requests idempotently, enriching missing employee metadata
    * (employeeUuid, basicSalary, monthlyCtc, eligibleLimitAmount, department, designation, companyId).
