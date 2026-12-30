@@ -195,7 +195,7 @@ void main() {
     });
 
     testWidgets(
-        'CEO viewing another assigner task sees Reopen (no Delete, no Edit, no Update Status)',
+        'CEO viewing another assigner task is read-only (no Reopen, no Delete, no Edit, no Update Status)',
         (tester) async {
       final sampleTask = <String, dynamic>{
         'id': 't-10',
@@ -243,16 +243,18 @@ void main() {
       await tester.tap(find.text('Mobile fixes'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Reopen Task'), findsOneWidget);
+      expect(find.text('Reopen Task'), findsNothing);
       expect(find.text('Delete'), findsNothing);
       expect(find.text('Edit Task'), findsNothing);
       expect(find.text('Update Status'), findsNothing);
       expect(find.text('Daily Report'), findsNothing);
+      expect(find.text('Add File'), findsNothing);
+      expect(find.text('Add a quick comment…'), findsNothing);
       expect(find.textContaining('Completed (100%)'), findsOneWidget);
       expect(find.textContaining('Completed (0%)'), findsNothing);
     });
 
-    testWidgets('Assigner sees Edit Task & Reopen Task, never Delete',
+    testWidgets('Assigner sees Edit Task only, never Reopen Task, Update Status, or Delete',
         (tester) async {
       final sampleTask = <String, dynamic>{
         'id': 't-11',
@@ -286,9 +288,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Edit Task'), findsOneWidget);
-      expect(find.text('Reopen Task'), findsOneWidget);
+      expect(find.text('Reopen Task'), findsNothing);
+      expect(find.text('Approve & Close'), findsNothing);
       expect(find.text('Delete'), findsNothing);
       expect(find.text('Update Status'), findsNothing);
+      expect(find.text('Daily Report'), findsNothing);
     });
 
     testWidgets('Assigned employee sees Update Status & Daily Report only',

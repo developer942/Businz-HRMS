@@ -1407,15 +1407,43 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   static bool _isTaskForUser(Map<String, dynamic> t, AppUser user) {
-    return user.matchesIdentity(t['responsiblePersonId']) ||
-        user.matchesIdentity(t['responsible_person_id']) ||
-        (t['assignees'] is List &&
-            (t['assignees'] as List).any((a) =>
-                a is Map &&
-                (user.matchesIdentity(a['employeeId']) ||
-                    user.matchesIdentity(a['employee_id']) ||
-                    (a['employeeName']?.toString().trim().toLowerCase() ==
-                        user.name.trim().toLowerCase()))));
+    final myName = user.name.trim().toLowerCase();
+    bool matches(dynamic raw) {
+      if (raw == null) return false;
+      if (user.matchesIdentity(raw)) return true;
+      final clean = raw
+          .toString()
+          .trim()
+          .toLowerCase()
+          .replaceAll(RegExp(r'\s*\([^)]*\)\s*$'), '')
+          .trim();
+      return clean.isNotEmpty && myName.isNotEmpty && clean == myName;
+    }
+
+    final assignees = t['assignees'];
+    if (assignees is List && assignees.isNotEmpty) {
+      return assignees.any((a) {
+        if (a is String) return matches(a);
+        if (a is Map) {
+          return matches(a['employeeId']) ||
+              matches(a['employee_id']) ||
+              matches(a['id']) ||
+              matches(a['employeeEmail']) ||
+              matches(a['email']) ||
+              matches(a['employeeName']) ||
+              matches(a['name']);
+        }
+        return false;
+      });
+    }
+    final assignedEmps = t['assignedEmployees'];
+    if (assignedEmps is List && assignedEmps.isNotEmpty) {
+      return assignedEmps.any(matches);
+    }
+    return matches(t['responsiblePersonId']) ||
+        matches(t['responsible_person_id']) ||
+        matches(t['responsiblePersonName']) ||
+        matches(t['responsible_person_name']);
   }
 
   static int _num(Map<String, dynamic> map, List<String> keys) {

@@ -16,6 +16,7 @@ import { exportToExcel, exportToPDF } from '../../utils/exportUtils';
 import { preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
 import type { TaskAssigneeStatus } from '../../types/tasks';
 import { isCeoOrHrRole } from '../../utils/roleAccess';
+import { isTaskAssignedByUser, isTaskAssignedToUser } from '../../utils/taskPermissions';
 
 interface Props {
   onViewTask: (taskId: string) => void;
@@ -41,7 +42,7 @@ export interface FlattenedDailyReportRow {
 }
 
 export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
-  const { enhancedTasks, employees, departments, currentUser, addTaskDailyReport, updateAssigneeProgress } = useHRMS();
+  const { enhancedTasks, employees, departments, currentUser, addTaskDailyReport } = useHRMS();
 
   const [showAddReportModal, setShowAddReportModal] = useState(false);
   const [newReportTaskId, setNewReportTaskId] = useState<string>('');
@@ -101,12 +102,16 @@ export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
 
   const matchesCurrentUser = (idOrCode?: string, name?: string) => {
     if (idOrCode) {
-      if (idOrCode === currentUser.employeeId || idOrCode === currentUser.id) return true;
-      if (currentEmpRecord && (idOrCode === currentEmpRecord.employeeId || idOrCode === currentEmpRecord.id)) return true;
+      const norm = String(idOrCode).trim().toLowerCase();
+      if (currentUser.employeeId && norm === String(currentUser.employeeId).trim().toLowerCase()) return true;
+      if (currentUser.id && norm === String(currentUser.id).trim().toLowerCase()) return true;
+      if (currentEmpRecord?.employeeId && norm === String(currentEmpRecord.employeeId).trim().toLowerCase()) return true;
+      if (currentEmpRecord?.id && norm === String(currentEmpRecord.id).trim().toLowerCase()) return true;
     }
     if (name) {
-      const target = name.trim().toLowerCase();
-      if (target === currentUser.name.trim().toLowerCase()) return true;
+      const target = String(name).replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
+      const myName = String(currentUser.name || '').replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
+      if (target && myName && target === myName) return true;
       if (
         currentEmpRecord &&
         target === `${currentEmpRecord.firstName} ${currentEmpRecord.lastName}`.trim().toLowerCase()
@@ -121,14 +126,16 @@ export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
     return enhancedTasks.filter(t => {
       const overallUpper = String(t.overallStatus || '').trim().toUpperCase();
       if (overallUpper === 'CLOSED' || overallUpper === 'COMPLETED') return false;
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return false;
       if (t.assignees && t.assignees.length > 0) {
         const myAsg = t.assignees.find(a => matchesCurrentUser(a.employeeId, a.employeeName));
-        if (!myAsg) return false;
-        return String(myAsg.individualStatus || '').trim().toLowerCase() !== 'completed';
+        if (myAsg) {
+          return String(myAsg.individualStatus || '').trim().toLowerCase() !== 'completed';
+        }
       }
-      return matchesCurrentUser(t.responsiblePersonId, t.responsiblePersonName);
+      return true;
     });
-  }, [enhancedTasks, currentUser, currentEmpRecord]);
+  }, [enhancedTasks, currentUser, currentEmpRecord, employees]);
 
   const allReportRows = useMemo<FlattenedDailyReportRow[]>(() => {
     const rows: FlattenedDailyReportRow[] = [];
@@ -137,13 +144,19 @@ export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
       if (!task.dailyReports || task.dailyReports.length === 0) return;
 
       const isUserInvolvedInTask =
-        task.assignees.some(a => matchesCurrentUser(a.employeeId, a.employeeName)) ||
-        matchesCurrentUser(task.responsiblePersonId, task.responsiblePersonName) ||
-        matchesCurrentUser(task.assignedById, task.assignedByName);
-
-      if (!isManagerOrAdmin && !isUserInvolvedInTask) return;
+        isTaskAssignedToUser(task, currentUser, employees) ||
+        isTaskAssignedByUser(task, currentUser, employees);
 
       task.dailyReports.forEach(dlr => {
+        const isReportSender = matchesCurrentUser(dlr.employeeId, dlr.employeeName);
+        if (!isManagerOrAdmin && !isUserInvolvedInTask && !isReportSender) return;
+
+        const rawStatus = String(dlr.processStatus || (dlr as any).status || 'In Process').trim();
+        const normalizedStatus = (rawStatus === 'In Progress' ? 'In Process' : rawStatus) as TaskAssigneeStatus;
+        const normalizedDate =
+          String(dlr.reportDate || '').trim() ||
+          (dlr.submittedAt ? String(dlr.submittedAt).slice(0, 10) : '');
+
         rows.push({
           reportId: dlr.id,
           taskId: task.id,
@@ -151,14 +164,14 @@ export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
           taskTitle: task.title,
           taskCategory: task.taskCategory || 'General Administration',
           taskDepartment: task.department,
-          assignedByName: task.assignedByName || 'Manager',
+          assignedByName: task.assignedByName || (task.assignedBy || 'Manager').replace(/\s*\([^)]*\)/g, '').trim(),
           responsiblePersonName: task.responsiblePersonName || 'Unassigned',
-          employeeId: dlr.employeeId,
-          employeeName: dlr.employeeName,
-          employeeDepartment: dlr.employeeDepartment || task.department,
-          reportDate: dlr.reportDate,
-          workDoneToday: dlr.workDoneToday,
-          processStatus: dlr.processStatus,
+          employeeId: dlr.employeeId || '',
+          employeeName: dlr.employeeName || 'Employee',
+          employeeDepartment: dlr.employeeDepartment || task.department || 'General',
+          reportDate: normalizedDate,
+          workDoneToday: dlr.workDoneToday || (dlr as any).workDone || (dlr as any).remarks || '',
+          processStatus: normalizedStatus,
           progressPercentage: dlr.progressPercentage ?? 0,
           submittedAt: dlr.submittedAt || ''
         });
@@ -169,7 +182,7 @@ export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
       if (b.reportDate !== a.reportDate) return b.reportDate.localeCompare(a.reportDate);
       return (b.submittedAt || '').localeCompare(a.submittedAt || '');
     });
-  }, [enhancedTasks, currentUser, currentEmpRecord, isManagerOrAdmin]);
+  }, [enhancedTasks, currentUser, currentEmpRecord, employees, isManagerOrAdmin]);
 
   const filteredReports = useMemo(() => {
     return allReportRows.filter(row => {
@@ -197,8 +210,12 @@ export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
         if (!matchesEmpFilter) return false;
       }
 
-      if (selectedStatus !== 'All' && row.processStatus !== selectedStatus) {
-        return false;
+      if (selectedStatus !== 'All') {
+        const normRowStatus = row.processStatus === 'In Progress' ? 'In Process' : row.processStatus;
+        const normFilter = selectedStatus === 'In Progress' ? 'In Process' : selectedStatus;
+        if (normRowStatus !== normFilter) {
+          return false;
+        }
       }
 
       if (dateFrom && row.reportDate < dateFrom) return false;
@@ -1340,17 +1357,6 @@ export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
                   processStatus: newReportStatus,
                   hoursSpent: 8
                 });
-                const progress =
-                  newReportStatus === 'Completed'
-                    ? 100
-                    : newReportStatus === 'Under Review'
-                    ? 85
-                    : newReportStatus === 'In Process'
-                    ? 50
-                    : 0;
-                if (myAsg) {
-                  updateAssigneeProgress(targetTask.id, myAsg.id || myAsg.employeeId, progress, newReportStatus);
-                }
                 setNewReportWorkDone('');
                 setShowAddReportModal(false);
               }}

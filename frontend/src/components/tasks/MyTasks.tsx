@@ -12,7 +12,7 @@ import {
 import { computeDueStatus, EnhancedTask, TaskPriority } from '../../types/tasks';
 import { formatShortDateDayMonth, formatDateDayMonthYear } from '../../utils/dateUtils';
 import { preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
-import { isTaskAssignedByUser } from '../../utils/taskPermissions';
+import { isTaskAssignedByUser, isTaskAssignedToUser } from '../../utils/taskPermissions';
 
 interface Props {
   onViewTask: (taskId: string) => void;
@@ -24,10 +24,10 @@ export const MyTasks: React.FC<Props> = ({ onViewTask }) => {
   const myEmpRecord = useMemo(() => {
     return employees.find(
       e =>
-        e.employeeId === currentUser.employeeId ||
-        e.id === currentUser.id ||
+        (Boolean(currentUser.employeeId) && e.employeeId === currentUser.employeeId) ||
+        (Boolean(currentUser.id) && e.id === currentUser.id) ||
         (e.email && currentUser.email && e.email.toLowerCase() === currentUser.email.toLowerCase()) ||
-        `${e.firstName} ${e.lastName}`.toLowerCase() === currentUser.name.toLowerCase()
+        (Boolean(currentUser.name) && `${e.firstName} ${e.lastName}`.toLowerCase() === currentUser.name.toLowerCase())
     );
   }, [employees, currentUser]);
 
@@ -100,14 +100,10 @@ export const MyTasks: React.FC<Props> = ({ onViewTask }) => {
     });
   }, [selectedTaskIds, enhancedTasks, currentUser, employees]);
 
-  // My Tasks strictly shows ONLY tasks assigned FOR the logged-in user (currentUser)
+  // My Tasks strictly shows ONLY tasks assigned TO the logged-in user (currentUser)
   const myTasks = useMemo(() => {
-    return enhancedTasks.filter(
-      t =>
-        (t.assignees || []).some(a => matchesMe(a.employeeId, a.employeeName, a.employeeEmail)) ||
-        matchesMe(t.responsiblePersonId, t.responsiblePersonName)
-    );
-  }, [enhancedTasks, currentUser, myEmpRecord]);
+    return enhancedTasks.filter(t => isTaskAssignedToUser(t, currentUser, employees));
+  }, [enhancedTasks, currentUser, employees]);
 
   const departmentOptions = useMemo(() => {
     const map = new Map<string, string>();
