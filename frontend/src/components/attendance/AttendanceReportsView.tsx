@@ -2112,19 +2112,20 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                             {dur.isPending ? 'In Progress' : dur.text}
                           </td>
                           <td style={{ padding: '10px 14px' }}>
-                            {isField ? (
-                              <span style={{ backgroundColor: '#CFFAFE', color: '#0E7490', border: '1px solid #67E8F9', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
-                                🚗 Field Visit
-                              </span>
-                            ) : isWfo ? (
-                              <span style={{ backgroundColor: '#E0E7FF', color: '#4338CA', border: '1px solid #A5B4FC', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
-                                🏠 Work From Home (WFH)
-                              </span>
-                            ) : isLate ? (
-                              <span style={{ backgroundColor: '#FEF3C7', color: '#B45309', border: '1px solid #FDE68A', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
-                                ⏱️ Late Punch
-                              </span>
-                            ) : (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+                              {isField ? (
+                                <span style={{ backgroundColor: '#CFFAFE', color: '#0E7490', border: '1px solid #67E8F9', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
+                                  🚗 Field Visit
+                                </span>
+                              ) : isWfo ? (
+                                <span style={{ backgroundColor: '#E0E7FF', color: '#4338CA', border: '1px solid #A5B4FC', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
+                                  🏠 Work From Home (WFH)
+                                </span>
+                              ) : isLate ? (
+                                <span style={{ backgroundColor: '#FEF3C7', color: '#B45309', border: '1px solid #FDE68A', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
+                                  ⏱️ Late Punch
+                                </span>
+                              ) : null}
                               <span style={{
                                 backgroundColor: r.punchSource === 'Biometric' ? '#ECFEFF' : r.punchSource === 'Mobile + Biometric' ? '#EFF6FF' : '#f0fdf4',
                                 color: r.punchSource === 'Biometric' ? '#0E7490' : r.punchSource === 'Mobile + Biometric' ? '#1D4ED8' : '#15803d',
@@ -2136,7 +2137,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                               }}>
                                 {r.punchSource || r.method || 'Mobile'}
                               </span>
-                            )}
+                            </div>
                           </td>
                         </tr>
                       );

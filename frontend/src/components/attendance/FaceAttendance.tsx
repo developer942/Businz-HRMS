@@ -4207,6 +4207,32 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                           })()}
                         </span>
                       </div>
+                      {rec.punchSource && (
+                        <div>
+                          <span style={{ color: '#64748b' }}>Punch Source: </span>
+                          <span
+                            data-testid="record-punch-source"
+                            title={
+                              rec.checkInSource || rec.checkOutSource
+                                ? `In: ${rec.checkInSource || 'Mobile'}${rec.checkOutSource ? ` · Out: ${rec.checkOutSource}${rec.checkOutProvisional ? ' (Provisional)' : ''}` : ''}`
+                                : undefined
+                            }
+                            style={{
+                              fontWeight: 700,
+                              color:
+                                rec.punchSource === 'Biometric'
+                                  ? '#0E7490'
+                                  : rec.punchSource === 'Mobile + Biometric'
+                                    ? '#1D4ED8'
+                                    : rec.punchSource === 'Manual'
+                                      ? '#B45309'
+                                      : '#475569',
+                            }}
+                          >
+                            {rec.punchSource}
+                          </span>
+                        </div>
+                      )}
                       {inLocation ? (
                         <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'flex-start', gap: '4px' }}>
                           <MapPin size={12} color="#64748b" style={{ flexShrink: 0, marginTop: '2px' }} />
@@ -4360,23 +4386,71 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                               : rawMethod;
                         const isTrack = normalizedLabel === 'Tracking Field';
                         const isFlex = normalizedLabel === 'Flexible';
+                        const src = rec.punchSource || (String(rec.method || '').toLowerCase().includes('biometric') ? 'Biometric' : undefined);
                         return (
-                          <span
-                            data-testid="record-attendance-method"
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              padding: '3px 9px',
-                              borderRadius: '9999px',
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              backgroundColor: isTrack ? '#ECFEFF' : isFlex ? '#EEF2FF' : '#F8FAFC',
-                              color: isTrack ? '#0E7490' : isFlex ? '#4338CA' : '#475569',
-                              border: `1px solid ${isTrack ? '#A5F3FC' : isFlex ? '#C7D2FE' : '#E2E8F0'}`,
-                            }}
-                          >
-                            {normalizedLabel}
-                          </span>
+                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+                            <span
+                              data-testid="record-attendance-method"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                padding: '3px 9px',
+                                borderRadius: '9999px',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                backgroundColor: isTrack ? '#ECFEFF' : isFlex ? '#EEF2FF' : '#F8FAFC',
+                                color: isTrack ? '#0E7490' : isFlex ? '#4338CA' : '#475569',
+                                border: `1px solid ${isTrack ? '#A5F3FC' : isFlex ? '#C7D2FE' : '#E2E8F0'}`,
+                              }}
+                            >
+                              {normalizedLabel}
+                            </span>
+                            {src && (
+                              <span
+                                data-testid="record-punch-source"
+                                title={
+                                  rec.checkInSource || rec.checkOutSource
+                                    ? `In: ${rec.checkInSource || 'Mobile'}${rec.checkOutSource ? ` · Out: ${rec.checkOutSource}${rec.checkOutProvisional ? ' (Provisional)' : ''}` : ''}`
+                                    : undefined
+                                }
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  padding: '2px 8px',
+                                  borderRadius: '9999px',
+                                  fontSize: '0.68rem',
+                                  fontWeight: 700,
+                                  backgroundColor:
+                                    src === 'Biometric'
+                                      ? '#ECFEFF'
+                                      : src === 'Mobile + Biometric'
+                                        ? '#EFF6FF'
+                                        : src === 'Manual'
+                                          ? '#FEF3C7'
+                                          : '#F1F5F9',
+                                  color:
+                                    src === 'Biometric'
+                                      ? '#0E7490'
+                                      : src === 'Mobile + Biometric'
+                                        ? '#1D4ED8'
+                                        : src === 'Manual'
+                                          ? '#B45309'
+                                          : '#475569',
+                                  border: `1px solid ${
+                                    src === 'Biometric'
+                                      ? '#A5F3FC'
+                                      : src === 'Mobile + Biometric'
+                                        ? '#BFDBFE'
+                                        : src === 'Manual'
+                                          ? '#FDE68A'
+                                          : '#E2E8F0'
+                                  }`,
+                                }}
+                              >
+                                Source: {src}
+                              </span>
+                            )}
+                          </div>
                         );
                       })()}
                     </td>

@@ -990,9 +990,45 @@ export const AttendanceManagementModule: React.FC = () => {
                                   Executive Exempt
                                 </span>
                               ) : (
-                                <span className={getStatusBadgeClass(rec.status)}>
-                                  {rec.status}
-                                </span>
+                                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+                                  <span className={getStatusBadgeClass(rec.status)}>
+                                    {rec.status}
+                                  </span>
+                                  {rec.punchSource && (
+                                    <span
+                                      title={
+                                        rec.checkInSource || rec.checkOutSource
+                                          ? `In: ${rec.checkInSource || 'Mobile'}${rec.checkOutSource ? ` · Out: ${rec.checkOutSource}${rec.checkOutProvisional ? ' (Provisional)' : ''}` : ''}`
+                                          : undefined
+                                      }
+                                      style={{
+                                        fontSize: '10.5px',
+                                        fontWeight: 700,
+                                        padding: '2px 7px',
+                                        borderRadius: '9999px',
+                                        whiteSpace: 'nowrap',
+                                        backgroundColor:
+                                          rec.punchSource === 'Biometric'
+                                            ? '#ECFEFF'
+                                            : rec.punchSource === 'Mobile + Biometric'
+                                              ? '#EFF6FF'
+                                              : rec.punchSource === 'Manual'
+                                                ? '#FEF3C7'
+                                                : '#F1F5F9',
+                                        color:
+                                          rec.punchSource === 'Biometric'
+                                            ? '#0E7490'
+                                            : rec.punchSource === 'Mobile + Biometric'
+                                              ? '#1D4ED8'
+                                              : rec.punchSource === 'Manual'
+                                                ? '#B45309'
+                                                : '#475569',
+                                      }}
+                                    >
+                                      {rec.punchSource}
+                                    </span>
+                                  )}
+                                </div>
                               )}
                             </td>
 
