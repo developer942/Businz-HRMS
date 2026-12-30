@@ -201,8 +201,11 @@ export function sanitizeAdmsErrorSnippet(line: string): string {
 function mapAdmsStatusCodeToDirection(statusRaw?: string): string | null {
   const s = String(statusRaw ?? '').trim();
   if (!s) return null;
-  if (s === '0' || s === '4' || s.toLowerCase() === 'in') return 'IN';
-  if (s === '1' || s === '5' || s.toLowerCase() === 'out') return 'OUT';
+  const low = s.toLowerCase();
+  // eSSL / ZKTeco face terminals (e.g. AiFace Uranus) send 255 for automatic/unspecified punch state
+  if (s === '255' || low === 'auto' || low === 'none' || low === 'null') return null;
+  if (s === '0' || s === '4' || low === 'in') return 'IN';
+  if (s === '1' || s === '5' || low === 'out') return 'OUT';
   return s.slice(0, 32);
 }
 
@@ -425,8 +428,11 @@ export function buildAdmsHandshakeResponse(serialNumber: string, lastStamp?: str
   return [
     `GET OPTION FROM: ${cleanSn}`,
     `Stamp=${stamp}`,
+    `ATTLOGStamp=${stamp}`,
     'OpStamp=9999999999',
+    'OPERLOGStamp=9999999999',
     'PhotoStamp=9999999999',
+    'ATTPHOTOStamp=9999999999',
     'ErrorDelay=60',
     'Delay=30',
     'TransTimes=00:00;14:05',

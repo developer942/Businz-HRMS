@@ -7,6 +7,10 @@ import {
   parseAdmsAttlogBody,
   resolveTrustedAdmsClientIp,
 } from '../src/services/admsProtocolService.js';
+import {
+  computeMergedDayPunches,
+  isBeforeSyncStartDate,
+} from '../src/services/biometricSyncEngine.js';
 
 describe('ADMS Protocol Parser, Clock Guard, and Safe Real IP Resolver', () => {
   it('parses good ATTLOG/RTLOG lines and isolates damaged lines without aborting the batch', () => {
@@ -126,13 +130,75 @@ describe('ADMS Protocol Parser, Clock Guard, and Safe Real IP Resolver', () => {
     expect(isIpAllowedByAllowlist(legitBehindNginx, ['203.0.113.0/24'])).toBe(true);
   });
 
-  it('builds a safe ADMS handshake response instructing ATTLOG-only sync', () => {
+  it('builds a safe ADMS handshake response instructing ATTLOG-only sync for Push 2.0 and 2.4.1', () => {
     const text = buildAdmsHandshakeResponse('URANUS-999', '1700000000');
     expect(text).toContain('GET OPTION FROM: URANUS-999');
     expect(text).toContain('Stamp=1700000000');
+    expect(text).toContain('ATTLOGStamp=1700000000');
     expect(text).toContain('OpStamp=9999999999');
+    expect(text).toContain('OPERLOGStamp=9999999999');
     expect(text).toContain('PhotoStamp=9999999999');
+    expect(text).toContain('ATTPHOTOStamp=9999999999');
     expect(text).toContain('TransFlag=1000000000');
     expect(text).toContain('TimeZone=330');
+    expect(text).toContain('Realtime=1');
+  });
+
+  it('normalizes real eSSL AiFace Uranus status=255 to auto (null), deduplicates, ignores double-taps, and merges to 1 daily record', () => {
+    // Exact 12-punch payload format captured from real eSSL AiFace Uranus (status=255, verifyMode=15)
+    const uranusBody = [
+      '1\t2026-12-29 18:21:52\t255\t15\t0\t0',
+      '1\t2026-12-29 18:21:53\t255\t15\t0\t0',
+      '1\t2026-12-29 18:22:00\t255\t15\t0\t0',
+      '1\t2026-12-29 18:22:01\t255\t15\t0\t0',
+      '1\t2026-12-29 18:43:11\t255\t15\t0\t0',
+      '1\t2026-12-30 10:17:14\t255\t15\t0\t0',
+      '1\t2026-12-30 10:17:15\t255\t15\t0\t0',
+      '1\t2026-12-30 10:17:17\t255\t15\t0\t0',
+      '1\t2026-12-30 10:17:18\t255\t15\t0\t0',
+      '1\t2026-12-30 14:16:25\t255\t15\t0\t0',
+      '1\t2026-12-30 14:16:26\t255\t15\t0\t0',
+      '1\t2026-12-30 14:16:35\t255\t15\t0\t0',
+    ].join('\n');
+
+    const parsed = parseAdmsAttlogBody(uranusBody, 'UDP3263000256');
+    expect(parsed.errors).toHaveLength(0);
+    expect(parsed.punches).toHaveLength(12);
+    expect(new Set(parsed.punches.map((p) => p.sourceLogId)).size).toBe(12);
+
+    // Every Uranus status=255 punch normalizes direction to null (AUTO) and keeps verifyMode=15 (Face)
+    for (const p of parsed.punches) {
+      expect(p.biometricCode).toBe('1');
+      expect(p.direction).toBeNull();
+      expect(p.verifyMode).toBe('15');
+    }
+
+    // Exact IST -> UTC conversion check (10:17:14 IST = 04:47:14Z; 14:16:35 IST = 08:46:35Z)
+    const dec29 = parsed.punches.filter((p) => isBeforeSyncStartDate(p.punchLocalDate, '2026-12-30'));
+    const dec30 = parsed.punches.filter((p) => !isBeforeSyncStartDate(p.punchLocalDate, '2026-12-30'));
+    expect(dec29).toHaveLength(5);
+    expect(dec30).toHaveLength(7);
+
+    // Re-parsing produces identical deterministic sourceLogId hashes (no duplicates on retry)
+    const reparsed = parseAdmsAttlogBody(uranusBody, 'UDP3263000256');
+    expect(reparsed.punches.map((p) => p.sourceLogId)).toEqual(parsed.punches.map((p) => p.sourceLogId));
+
+    // Merging the 7 Dec 30 punches ignores the 3 morning double-taps (< 2 min) and keeps 1 check-in & 1 check-out
+    const merged = computeMergedDayPunches({
+      doubleTapGapMinutes: 2,
+      punches: dec30.map((p, i) => ({
+        id: `p-${i}`,
+        source: 'Biometric' as const,
+        punchRole: 'AUTO' as const,
+        instant: p.punchInstant,
+      })),
+    });
+
+    expect(merged.checkIn?.toISOString()).toBe('2026-12-30T04:47:14.000Z'); // 10:17:14 AM IST
+    expect(merged.checkOut?.toISOString()).toBe('2026-12-30T08:46:35.000Z'); // 02:16:35 PM IST
+    expect(merged.checkInSource).toBe('Biometric');
+    expect(merged.checkOutSource).toBe('Biometric');
+    expect(merged.checkOutProvisional).toBe(true);
+    expect(merged.doubleTapSkippedIds).toEqual(['p-1', 'p-2', 'p-3']); // 10:17:15, 10:17:17, 10:17:18
   });
 });

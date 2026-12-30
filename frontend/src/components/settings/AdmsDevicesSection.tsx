@@ -119,6 +119,7 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
       setDevices(json.data?.devices || []);
       setParseErrors(json.data?.parseErrors || []);
       setSecurityAlerts(json.data?.securityAlerts || []);
+      setNotice((prev) => (prev?.type === 'error' ? null : prev));
     } catch (e: any) {
       setNotice({ type: 'error', text: e?.message || 'Could not load ADMS devices.' });
     } finally {
