@@ -2358,5 +2358,174 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'All Company Staff card fits cleanly inside 360dp phone width without clipping Excluded or date chips',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final bridge = _FakeCallTrackingBridge();
+        final store = _InMemorySessionStore();
+        final ceoUser = _makeUser(
+          enabledModules: const ['dashboard', 'call_tracking'],
+          role: 'CEO',
+        );
+        await store.save(
+          accessToken: 'tok-ceo-layout',
+          refreshToken: 'ref-ceo-layout',
+          user: ceoUser.toJson(),
+        );
+
+        final api = ApiClient(
+          sessionStore: store,
+          httpClient: MockClient((req) async {
+            final p = req.url.path;
+            if (p.endsWith('/call-tracking/consent')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {'hasActiveConsent': false, 'devices': []},
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/summary')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'kpis': {
+                      'totalCalls': 8,
+                      'incomingCalls': 1,
+                      'outgoingCalls': 2,
+                      'missedCalls': 5,
+                      'connectedCalls': 3,
+                      'totalTalkTimeSeconds': 322,
+                      'avgDurationSeconds': 107,
+                      'uniqueNumbersCalled': 4,
+                    },
+                    'employeeComparison': [
+                      {
+                        'employeeId': 'staff-emp-1',
+                        'employeeCode': 'VRM-011',
+                        'employeeName': 'Sanjay Kumar',
+                        'department': 'Sales',
+                        'totalCalls': 8,
+                      },
+                    ],
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/calls')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': [
+                    {
+                      'id': 'narrow-call-1',
+                      'employeeId': 'staff-emp-1',
+                      'employeeCode': 'VRM-011',
+                      'employeeName': 'Sanjay Kumar',
+                      'phoneNumber': '+91 98400 77889',
+                      'contactName': 'Very Long Customer Contact Name From Chennai',
+                      'callType': 'outgoing',
+                      'startedAt': '2026-12-26T06:40:54.000Z',
+                      'startedAtIst': '26-12-2026 12:10 PM IST',
+                      'durationSeconds': 124,
+                      'simSlot': 'SIM 1',
+                      'hasRecording': true,
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/excluded-numbers')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'canManageCompanyNumbers': true,
+                    'companyNumbers': [
+                      {
+                        'id': 'comp-1',
+                        'scope': 'company',
+                        'phoneNumber': '+91 98400 00001',
+                        'phoneLast10': '9840000001',
+                        'label': 'Reception',
+                      },
+                    ],
+                    'myPersonalNumbers': [],
+                    'teamPersonalCounts': [],
+                  },
+                }),
+                200,
+              );
+            }
+            return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStoreProvider.overrideWithValue(store),
+              apiClientProvider.overrideWithValue(api),
+              callTrackingIsAndroidProvider.overrideWithValue(true),
+              callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+              authControllerProvider.overrideWith(() => _FakeAuthController(ceoUser)),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const MediaQuery(
+                data: MediaQueryData(
+                  size: Size(360, 800),
+                  textScaler: TextScaler.linear(1.15),
+                ),
+                child: Scaffold(body: CallTrackingScreen()),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+
+        final cardRect = tester.getRect(
+          find.byKey(const ValueKey('call_tracking_staff_scope_card')),
+        );
+        final todayRect = tester.getRect(find.byKey(const ValueKey('staff_range_today')));
+        final sevenDayRect = tester.getRect(find.byKey(const ValueKey('staff_range_7d')));
+        final thirtyDayRect = tester.getRect(find.byKey(const ValueKey('staff_range_30d')));
+        final excludedRect = tester.getRect(
+          find.byKey(const ValueKey('call_tracking_excluded_numbers_btn')),
+        );
+
+        // Zero clipping: every control stays strictly inside the card and 360dp screen
+        for (final rect in [todayRect, sevenDayRect, thirtyDayRect, excludedRect]) {
+          expect(rect.left, greaterThanOrEqualTo(cardRect.left));
+          expect(rect.right, lessThanOrEqualTo(cardRect.right));
+          expect(rect.right, lessThanOrEqualTo(360.0));
+        }
+
+        // Date chips are aligned evenly on one row
+        expect((todayRect.top - sevenDayRect.top).abs(), lessThan(1.5));
+        expect((sevenDayRect.top - thirtyDayRect.top).abs(), lessThan(1.5));
+        expect((todayRect.width - thirtyDayRect.width).abs(), lessThan(2.0));
+
+        // Excluded Numbers button sits cleanly below on its own full-width row, flush with date chips
+        expect(excludedRect.top, greaterThanOrEqualTo(todayRect.bottom));
+        expect((excludedRect.left - todayRect.left).abs(), lessThan(2.0));
+        expect((excludedRect.right - thirtyDayRect.right).abs(), lessThan(2.0));
+        expect(find.text('Excluded Numbers (1)'), findsOneWidget);
+      },
+    );
   });
 }

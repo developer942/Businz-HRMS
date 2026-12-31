@@ -228,6 +228,13 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
     final scopeTitle = state.isCompanyWideScope
         ? 'All Company Staff'
         : 'My Reporting Team';
+    final excludedTotal = state.excludedNumbers.companyNumbers.length +
+        state.excludedNumbers.myPersonalNumbers.length;
+    const dateRangeOptions = [
+      ('today', 'Today'),
+      ('7d', '7 Days'),
+      ('30d', '30 Days'),
+    ];
 
     return RefreshIndicator(
       onRefresh: ctrl.refreshStaffView,
@@ -270,6 +277,7 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
                               fontWeight: FontWeight.w800,
                             ),
                           ),
+                          const SizedBox(height: 2),
                           Text(
                             state.isCompanyWideScope
                                 ? 'View & play allowed company staff calls'
@@ -282,8 +290,15 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
                         ],
                       ),
                     ),
+                    const SizedBox(width: 4),
                     IconButton(
                       tooltip: 'Refresh staff calls',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      padding: EdgeInsets.zero,
                       onPressed:
                           state.isStaffLoading ? null : ctrl.refreshStaffView,
                       icon: state.isStaffLoading
@@ -296,42 +311,66 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 Row(
                   children: [
-                    for (final opt in const [
-                      ('today', 'Today'),
-                      ('7d', '7 Days'),
-                      ('30d', '30 Days'),
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
+                    for (int i = 0; i < dateRangeOptions.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      Expanded(
                         child: ChoiceChip(
-                          key: ValueKey('staff_range_${opt.$1}'),
+                          key: ValueKey('staff_range_${dateRangeOptions[i].$1}'),
+                          showCheckmark: false,
                           visualDensity: VisualDensity.compact,
-                          label: Text(opt.$2),
-                          selected: state.staffDateRange == opt.$1,
-                          onSelected: (_) => ctrl.setStaffDateRange(opt.$1),
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 6,
+                          ),
+                          labelPadding: EdgeInsets.zero,
+                          label: SizedBox(
+                            width: double.infinity,
+                            child: Text(
+                              dateRangeOptions[i].$2,
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          selected:
+                              state.staffDateRange == dateRangeOptions[i].$1,
+                          onSelected: (_) => ctrl
+                              .setStaffDateRange(dateRangeOptions[i].$1),
                         ),
                       ),
-                    const Spacer(),
-                    OutlinedButton.icon(
-                      key: const ValueKey('call_tracking_excluded_numbers_btn'),
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                      ),
-                      onPressed: _openExcludedNumbersSheet,
-                      icon: const Icon(Icons.phone_disabled_outlined, size: 15),
-                      label: const Text(
-                        'Excluded',
-                        style: TextStyle(fontSize: 12),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('call_tracking_excluded_numbers_btn'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 40),
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
                       ),
                     ),
-                  ],
+                    onPressed: _openExcludedNumbersSheet,
+                    icon: const Icon(Icons.phone_disabled_outlined, size: 16),
+                    label: Text(
+                      'Excluded Numbers ($excludedTotal)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -1188,6 +1227,12 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
                     Expanded(
                       child: FilledButton.icon(
                         key: const ValueKey('call_tracking_sync_now_btn'),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 12,
+                          ),
+                        ),
                         onPressed:
                             state.isSyncing ? null : () => ctrl.syncNow(),
                         icon: state.isSyncing
@@ -1200,15 +1245,34 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
                                 ),
                               )
                             : const Icon(Icons.sync_rounded, size: 18),
-                        label: Text(state.isSyncing ? 'Syncing…' : 'Sync Now'),
+                        label: Text(
+                          state.isSyncing ? 'Syncing…' : 'Sync Now',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),
-                    OutlinedButton.icon(
-                      key: const ValueKey('call_tracking_battery_help_btn'),
-                      onPressed: () => _openBatteryHelp(state),
-                      icon: const Icon(Icons.battery_saver_outlined, size: 18),
-                      label: const Text('Battery Help'),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('call_tracking_battery_help_btn'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 11,
+                          ),
+                        ),
+                        onPressed: () => _openBatteryHelp(state),
+                        icon: const Icon(
+                          Icons.battery_saver_outlined,
+                          size: 18,
+                        ),
+                        label: const Text(
+                          'Battery Help',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -1920,6 +1984,8 @@ class _CallRowCard extends StatelessWidget {
                             isLoadingPlay
                                 ? 'Loading…'
                                 : (isPlaying ? 'Stop' : 'Play Recording'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
@@ -1930,12 +1996,15 @@ class _CallRowCard extends StatelessWidget {
                     : Text(
                         'Recording not available',
                         key: ValueKey('call_row_no_rec_${entry.id}'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                               fontSize: 11.5,
                               color: AppTokens.textSecondaryLight,
                             ),
                       ),
               ),
+              const SizedBox(width: 8),
               TextButton.icon(
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
@@ -2274,15 +2343,21 @@ class _CallSummaryStatCard extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.right,
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      value,
+                      maxLines: 1,
+                      textAlign: TextAlign.right,
+                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -2504,7 +2579,9 @@ class _ExcludedNumbersBottomSheetState
                 ),
                 const SizedBox(height: 14),
                 if (data.canManageCompanyNumbers) ...[
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
                       ChoiceChip(
                         key: const ValueKey('excluded_scope_personal_chip'),
@@ -2513,7 +2590,6 @@ class _ExcludedNumbersBottomSheetState
                         onSelected: (_) =>
                             setState(() => _selectedScope = 'personal'),
                       ),
-                      const SizedBox(width: 8),
                       ChoiceChip(
                         key: const ValueKey('excluded_scope_company_chip'),
                         label: const Text('Company Internal'),
