@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -393,6 +394,8 @@ class WhatsAppCrmScreen extends ConsumerStatefulWidget {
 }
 
 class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
+  static const int _kPageSize = 200;
+
   String _section = 'Inbox';
   String _inboxFilter = 'All';
   String _templateFilter = 'All';
@@ -400,28 +403,200 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
   bool _syncing = false;
   String? _busyTemplateId;
   final _searchCtrl = TextEditingController();
-  late Future<List<Map<String, dynamic>>> _future;
+  final _scrollCtrl = ScrollController();
+  Timer? _searchDebounce;
+
+  int _loadSeq = 0;
+  bool _loading = true;
+  bool _loadingMore = false;
+  Object? _error;
+  List<Map<String, dynamic>> _items = const [];
+  int _totalCount = 0;
+  int? _inboxAllCount;
+  int? _inboxUnreadCount;
+  int? _inboxOpenCount;
+  int? _inboxClosedCount;
+
+  bool get _isPaginatedSection =>
+      _section == 'Inbox' || _section == 'Contacts';
+
+  bool get _hasMore => _isPaginatedSection && _items.length < _totalCount;
 
   @override
   void initState() {
     super.initState();
-    _future = _load();
+    _scrollCtrl.addListener(_onScroll);
+    _loadFirstPage();
   }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    _scrollCtrl.removeListener(_onScroll);
+    _scrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<List<Map<String, dynamic>>> _load() {
-    final repository = ref.read(hrmsRepositoryProvider);
-    return switch (_section) {
-      'Contacts' => repository.crmContacts(search: _search),
-      'Templates' => repository.crmTemplates(),
-      'Campaigns' => repository.crmBroadcasts(),
-      _ => repository.crmConversations(search: _search),
-    };
+  void _onScroll() {
+    if (!_isPaginatedSection || _loading || _loadingMore || !_hasMore) return;
+    if (!_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    if (pos.pixels >= pos.maxScrollExtent - 260) {
+      _loadMore();
+    }
+  }
+
+  Future<void> _loadFirstPage({bool showSpinner = true}) async {
+    final seq = ++_loadSeq;
+    final section = _section;
+    final filter = _inboxFilter;
+    final search = _search.trim();
+    if (mounted) {
+      setState(() {
+        if (showSpinner) _loading = true;
+        _loadingMore = false;
+        _error = null;
+      });
+    }
+    try {
+      final repository = ref.read(hrmsRepositoryProvider);
+      if (section == 'Inbox') {
+        final page = await repository.crmConversationsPage(
+          search: search,
+          status: filter == 'All' ? null : filter.toLowerCase(),
+          limit: _kPageSize,
+          offset: 0,
+        );
+        if (!mounted || seq != _loadSeq) return;
+        setState(() {
+          _items = page.items;
+          _totalCount = page.total;
+          if (page.allCount != null) _inboxAllCount = page.allCount;
+          if (page.unreadCount != null) _inboxUnreadCount = page.unreadCount;
+          if (page.openCount != null) _inboxOpenCount = page.openCount;
+          if (page.closedCount != null) _inboxClosedCount = page.closedCount;
+          _loading = false;
+          _error = null;
+        });
+      } else if (section == 'Contacts') {
+        final page = await repository.crmContactsPage(
+          search: search,
+          limit: _kPageSize,
+          offset: 0,
+        );
+        if (!mounted || seq != _loadSeq) return;
+        setState(() {
+          _items = page.items;
+          _totalCount = page.total;
+          _loading = false;
+          _error = null;
+        });
+      } else if (section == 'Templates') {
+        final rows = await repository.crmTemplates();
+        if (!mounted || seq != _loadSeq) return;
+        setState(() {
+          _items = rows;
+          _totalCount = rows.length;
+          _loading = false;
+          _error = null;
+        });
+      } else {
+        final rows = await repository.crmBroadcasts();
+        if (!mounted || seq != _loadSeq) return;
+        setState(() {
+          _items = rows;
+          _totalCount = rows.length;
+          _loading = false;
+          _error = null;
+        });
+      }
+    } catch (err) {
+      if (!mounted || seq != _loadSeq) return;
+      setState(() {
+        _loading = false;
+        _error = err;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (!_isPaginatedSection || _loading || _loadingMore || !_hasMore) return;
+    final seq = _loadSeq;
+    final section = _section;
+    final filter = _inboxFilter;
+    final search = _search.trim();
+    final nextOffset = _items.length;
+
+    setState(() => _loadingMore = true);
+    try {
+      final repository = ref.read(hrmsRepositoryProvider);
+      List<Map<String, dynamic>> nextItems;
+      int nextTotal;
+      int? allCnt;
+      int? unreadCnt;
+      int? openCnt;
+      int? closedCnt;
+
+      if (section == 'Inbox') {
+        final page = await repository.crmConversationsPage(
+          search: search,
+          status: filter == 'All' ? null : filter.toLowerCase(),
+          limit: _kPageSize,
+          offset: nextOffset,
+        );
+        nextItems = page.items;
+        nextTotal = page.total;
+        allCnt = page.allCount;
+        unreadCnt = page.unreadCount;
+        openCnt = page.openCount;
+        closedCnt = page.closedCount;
+      } else {
+        final page = await repository.crmContactsPage(
+          search: search,
+          limit: _kPageSize,
+          offset: nextOffset,
+        );
+        nextItems = page.items;
+        nextTotal = page.total;
+      }
+
+      if (!mounted || seq != _loadSeq) return;
+      final existingIds = <String>{
+        for (final row in _items)
+          if (_text(row, ['id']).isNotEmpty) _text(row, ['id']),
+      };
+      final merged = List<Map<String, dynamic>>.from(_items);
+      var added = 0;
+      for (final row in nextItems) {
+        final id = _text(row, ['id']);
+        if (id.isNotEmpty && !existingIds.add(id)) continue;
+        merged.add(row);
+        added++;
+      }
+      final reachedEnd =
+          nextItems.isEmpty || added == 0 || nextItems.length < _kPageSize;
+      setState(() {
+        _items = merged;
+        _totalCount = reachedEnd ? merged.length : nextTotal;
+        if (allCnt != null) _inboxAllCount = allCnt;
+        if (unreadCnt != null) _inboxUnreadCount = unreadCnt;
+        if (openCnt != null) _inboxOpenCount = openCnt;
+        if (closedCnt != null) _inboxClosedCount = closedCnt;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (!mounted || seq != _loadSeq) return;
+      setState(() => _loadingMore = false);
+    }
+  }
+
+  void _scheduleSearchReload() {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      _loadFirstPage();
+    });
   }
 
   Future<void> _syncTemplates() async {
@@ -445,15 +620,27 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
 
   void _changeSection(String value) {
     if (_section == value) return;
+    _searchDebounce?.cancel();
     setState(() {
       _section = value;
-      _future = _load();
+      _items = const [];
+      _totalCount = 0;
     });
+    _loadFirstPage();
   }
 
-  void _reload() => setState(() {
-        _future = _load();
-      });
+  void _changeInboxFilter(String value) {
+    if (_inboxFilter == value) return;
+    _searchDebounce?.cancel();
+    setState(() {
+      _inboxFilter = value;
+    });
+    _loadFirstPage();
+  }
+
+  void _reload() {
+    _loadFirstPage();
+  }
 
   Future<void> _openConversation(Map<String, dynamic> conversation) async {
     final id = _text(conversation, ['id']);
@@ -836,7 +1023,7 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                         onChanged: (value) {
                           setState(() => _search = value);
                           if (_section == 'Inbox' || _section == 'Contacts') {
-                            _reload();
+                            _scheduleSearchReload();
                           }
                         },
                         decoration: InputDecoration(
@@ -864,11 +1051,12 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                                   icon:
                                       const Icon(Icons.close_rounded, size: 18),
                                   onPressed: () {
+                                    _searchDebounce?.cancel();
                                     _searchCtrl.clear();
                                     setState(() => _search = '');
                                     if (_section == 'Inbox' ||
                                         _section == 'Contacts') {
-                                      _reload();
+                                      _loadFirstPage();
                                     }
                                   },
                                 )
@@ -931,11 +1119,18 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                     child: Row(
                       children: ['All', 'Unread', 'Open', 'Closed'].map((f) {
                         final active = _inboxFilter == f;
+                        final count = switch (f) {
+                          'All' => _inboxAllCount,
+                          'Unread' => _inboxUnreadCount,
+                          'Open' => _inboxOpenCount,
+                          'Closed' => _inboxClosedCount,
+                          _ => null,
+                        };
                         return Padding(
                           padding: const EdgeInsets.only(right: 6),
                           child: InkWell(
                             borderRadius: BorderRadius.circular(999),
-                            onTap: () => setState(() => _inboxFilter = f),
+                            onTap: () => _changeInboxFilter(f),
                             child: Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 12,
@@ -951,19 +1146,62 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                                         : const Color(0xFFF0F2F5)),
                                 borderRadius: BorderRadius.circular(999),
                               ),
-                              child: Text(
-                                f,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: active
-                                      ? (isDark
-                                          ? _kWaUnreadGreen
-                                          : const Color(0xFF0A5C36))
-                                      : (isDark
-                                          ? const Color(0xFF8696A0)
-                                          : const Color(0xFF54656F)),
-                                ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    f,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: active
+                                          ? (isDark
+                                              ? _kWaUnreadGreen
+                                              : const Color(0xFF0A5C36))
+                                          : (isDark
+                                              ? const Color(0xFF8696A0)
+                                              : const Color(0xFF54656F)),
+                                    ),
+                                  ),
+                                  if (count != null && count > 0) ...[
+                                    const SizedBox(width: 5),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: active
+                                            ? (isDark
+                                                ? _kWaUnreadGreen
+                                                    .withValues(alpha: 0.22)
+                                                : const Color(0xFF0A5C36)
+                                                    .withValues(alpha: 0.14))
+                                            : (isDark
+                                                ? Colors.white
+                                                    .withValues(alpha: 0.08)
+                                                : Colors.black
+                                                    .withValues(alpha: 0.06)),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        '$count',
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: active
+                                              ? (isDark
+                                                  ? _kWaUnreadGreen
+                                                  : const Color(0xFF0A5C36))
+                                              : (isDark
+                                                  ? const Color(0xFFCBD5E1)
+                                                  : const Color(0xFF475569)),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ),
                           ),
@@ -1030,16 +1268,15 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
             ),
           ),
           Expanded(
-            child: FutureBuilder<List<Map<String, dynamic>>>(
-              future: _future,
-              builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
+            child: Builder(
+              builder: (context) {
+                if (_loading) {
                   return const Center(child: CircularProgressIndicator());
                 }
-                if (snapshot.hasError) {
-                  return AppErrorView(error: snapshot.error!, onRetry: _reload);
+                if (_error != null) {
+                  return AppErrorView(error: _error!, onRetry: _reload);
                 }
-                final rawItems = snapshot.data ?? const [];
+                final rawItems = _items;
                 final q = _search.trim().toLowerCase();
                 List<Map<String, dynamic>> items;
                 if (_section == 'Inbox') {
@@ -1099,6 +1336,8 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                 }
                 final isFlatList =
                     _section == 'Inbox' || _section == 'Contacts';
+                final showPaginationFooter = isFlatList &&
+                    (_hasMore || _loadingMore || _items.length > 50);
                 final canEditTemplate = permissions == null ||
                     permissions.can('whatsapp_crm', 'edit');
                 final canDeleteTemplate = permissions == null ||
@@ -1121,13 +1360,14 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                             _text(r, ['status']).toUpperCase() == 'DRAFT')
                         .length
                     : 0;
+                final headerOffset = _section == 'Templates' ? 1 : 0;
+                final totalListCount =
+                    items.length + headerOffset + (showPaginationFooter ? 1 : 0);
                 return RefreshIndicator(
                   color: _kWaAccentGreen,
-                  onRefresh: () async {
-                    _reload();
-                    await _future;
-                  },
+                  onRefresh: () => _loadFirstPage(showSpinner: false),
                   child: ListView.separated(
+                    controller: _scrollCtrl,
                     padding: isFlatList
                         ? const EdgeInsets.only(bottom: 32)
                         : EdgeInsets.fromLTRB(
@@ -1136,21 +1376,24 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                             14,
                             createAction != null ? 96 : 32,
                           ),
-                    itemCount: items.length + (_section == 'Templates' ? 1 : 0),
-                    separatorBuilder: (_, index) => isFlatList
-                        ? Divider(
-                            height: 0.6,
-                            thickness: 0.6,
-                            indent: 76,
-                            endIndent: 16,
-                            color: isDark
-                                ? Colors.white.withValues(alpha: 0.08)
-                                : const Color(0xFFE9EDEF),
-                          )
-                        : SizedBox(
-                            height:
-                                _section == 'Templates' && index == 0 ? 12 : 12,
-                          ),
+                    itemCount: totalListCount,
+                    separatorBuilder: (_, index) {
+                      if (showPaginationFooter &&
+                          index >= items.length + headerOffset - 1) {
+                        return const SizedBox.shrink();
+                      }
+                      return isFlatList
+                          ? Divider(
+                              height: 0.6,
+                              thickness: 0.6,
+                              indent: 76,
+                              endIndent: 16,
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.08)
+                                  : const Color(0xFFE9EDEF),
+                            )
+                          : const SizedBox(height: 12);
+                    },
                     itemBuilder: (context, index) {
                       if (_section == 'Templates' && index == 0) {
                         return _TemplatesSummaryStrip(
@@ -1160,8 +1403,63 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                           drafts: draftTemplateCount,
                         );
                       }
-                      final item =
-                          items[_section == 'Templates' ? index - 1 : index];
+                      final dataIndex = index - headerOffset;
+                      if (showPaginationFooter && dataIndex >= items.length) {
+                        final noun =
+                            _section == 'Inbox' ? 'chats' : 'contacts';
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+                          child: Center(
+                            child: _hasMore || _loadingMore
+                                ? OutlinedButton.icon(
+                                    onPressed: _loadingMore ? null : _loadMore,
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: _kWaHeaderLight,
+                                      side: const BorderSide(
+                                        color: Color(0xFFCBD5E1),
+                                      ),
+                                      shape: const StadiumBorder(),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 18,
+                                        vertical: 10,
+                                      ),
+                                    ),
+                                    icon: _loadingMore
+                                        ? const SizedBox.square(
+                                            dimension: 15,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: _kWaAccentGreen,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.expand_more_rounded,
+                                            size: 18,
+                                          ),
+                                    label: Text(
+                                      _loadingMore
+                                          ? 'Loading more $noun…'
+                                          : 'Load more $noun (${_items.length} of $_totalCount)',
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  )
+                                : Text(
+                                    'Showing all ${_items.length} $noun',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: isDark
+                                          ? const Color(0xFF8696A0)
+                                          : const Color(0xFF667781),
+                                    ),
+                                  ),
+                          ),
+                        );
+                      }
+                      final item = items[dataIndex];
                       return switch (_section) {
                         'Contacts' => _ContactTile(
                             contact: item,
@@ -4100,7 +4398,7 @@ class _WhatsAppCampaignBuilderScreenState
       final repository = ref.read(hrmsRepositoryProvider);
       final results = await Future.wait<List<Map<String, dynamic>>>([
         repository.crmTemplates(),
-        repository.crmContacts(limit: 500),
+        repository.crmAllContacts(),
         repository
             .campaignEmployees()
             .catchError((_) => <Map<String, dynamic>>[]),
@@ -4977,10 +5275,17 @@ class WhatsAppChatScreen extends ConsumerStatefulWidget {
 }
 
 class _WhatsAppChatScreenState extends ConsumerState<WhatsAppChatScreen> {
-  late Future<List<Map<String, dynamic>>> _future;
+  static const int _kMsgPageSize = 100;
+
   late Map<String, dynamic> _conversation;
   Map<String, Map<String, dynamic>> _templatesByName = const {};
   final _message = TextEditingController();
+  List<Map<String, dynamic>> _messages = const [];
+  int _msgSeq = 0;
+  bool _loadingMessages = true;
+  bool _loadingOlder = false;
+  bool _hasMoreOlder = false;
+  Object? _loadError;
   bool _sending = false;
   bool _updatingStatus = false;
 
@@ -5017,12 +5322,74 @@ class _WhatsAppChatScreenState extends ConsumerState<WhatsAppChatScreen> {
   void initState() {
     super.initState();
     _conversation = Map<String, dynamic>.from(widget.conversation);
-    _future = ref.read(hrmsRepositoryProvider).crmMessages(_id);
+    _loadMessages();
     _loadTemplateLookup();
     ref
         .read(hrmsRepositoryProvider)
         .markCrmConversationRead(_id)
         .catchError((_) => <String, dynamic>{});
+  }
+
+  Future<void> _loadMessages({bool showSpinner = true}) async {
+    final seq = ++_msgSeq;
+    if (mounted && showSpinner) {
+      setState(() {
+        _loadingMessages = true;
+        _loadError = null;
+      });
+    }
+    try {
+      final rows = await ref
+          .read(hrmsRepositoryProvider)
+          .crmMessagesPage(_id, limit: _kMsgPageSize, offset: 0);
+      if (!mounted || seq != _msgSeq) return;
+      setState(() {
+        _messages = rows;
+        _hasMoreOlder = rows.length >= _kMsgPageSize;
+        _loadingMessages = false;
+        _loadingOlder = false;
+        _loadError = null;
+      });
+    } catch (err) {
+      if (!mounted || seq != _msgSeq) return;
+      setState(() {
+        _loadingMessages = false;
+        _loadError = err;
+      });
+    }
+  }
+
+  Future<void> _loadOlderMessages() async {
+    if (_loadingMessages || _loadingOlder || !_hasMoreOlder) return;
+    final seq = _msgSeq;
+    setState(() => _loadingOlder = true);
+    try {
+      final older = await ref.read(hrmsRepositoryProvider).crmMessagesPage(
+            _id,
+            limit: _kMsgPageSize,
+            offset: _messages.length,
+          );
+      if (!mounted || seq != _msgSeq) return;
+      final existingIds = <String>{
+        for (final row in _messages)
+          if (_text(row, ['id']).isNotEmpty) _text(row, ['id']),
+      };
+      final uniqueOlder = <Map<String, dynamic>>[];
+      for (final row in older) {
+        final id = _text(row, ['id']);
+        if (id.isNotEmpty && !existingIds.add(id)) continue;
+        uniqueOlder.add(row);
+      }
+      setState(() {
+        _messages = [...uniqueOlder, ..._messages];
+        _hasMoreOlder =
+            older.length >= _kMsgPageSize && uniqueOlder.isNotEmpty;
+        _loadingOlder = false;
+      });
+    } catch (_) {
+      if (!mounted || seq != _msgSeq) return;
+      setState(() => _loadingOlder = false);
+    }
   }
 
   Future<void> _loadTemplateLookup() async {
@@ -5048,9 +5415,9 @@ class _WhatsAppChatScreenState extends ConsumerState<WhatsAppChatScreen> {
     super.dispose();
   }
 
-  void _reload() => setState(() {
-        _future = ref.read(hrmsRepositoryProvider).crmMessages(_id);
-      });
+  void _reload() {
+    _loadMessages();
+  }
 
   Future<void> _send() async {
     final text = _message.text.trim();
@@ -5388,23 +5755,22 @@ class _WhatsAppChatScreenState extends ConsumerState<WhatsAppChatScreen> {
                     ),
                   ),
                 Expanded(
-                  child: FutureBuilder<List<Map<String, dynamic>>>(
-                    future: _future,
-                    builder: (context, snapshot) {
-                      if (snapshot.connectionState != ConnectionState.done) {
+                  child: Builder(
+                    builder: (context) {
+                      if (_loadingMessages) {
                         return const Center(
                           child: CircularProgressIndicator(
                             color: _kWaAccentGreen,
                           ),
                         );
                       }
-                      if (snapshot.hasError) {
+                      if (_loadError != null) {
                         return AppErrorView(
-                          error: snapshot.error!,
+                          error: _loadError!,
                           onRetry: _reload,
                         );
                       }
-                      final messages = snapshot.data ?? const [];
+                      final messages = _messages;
                       if (messages.isEmpty) {
                         return Center(
                           child: Container(
@@ -5461,15 +5827,61 @@ class _WhatsAppChatScreenState extends ConsumerState<WhatsAppChatScreen> {
                       }
                       return RefreshIndicator(
                         color: _kWaAccentGreen,
-                        onRefresh: () async {
-                          _reload();
-                          await _future;
-                        },
+                        onRefresh: () => _loadMessages(showSpinner: false),
                         child: ListView.builder(
                           reverse: true,
                           padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
-                          itemCount: messages.length,
+                          itemCount:
+                              messages.length + (_hasMoreOlder ? 1 : 0),
                           itemBuilder: (context, reverseIndex) {
+                            if (_hasMoreOlder &&
+                                reverseIndex == messages.length) {
+                              return Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(0, 4, 0, 12),
+                                child: Center(
+                                  child: FilledButton.tonalIcon(
+                                    onPressed: _loadingOlder
+                                        ? null
+                                        : _loadOlderMessages,
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: isDark
+                                          ? const Color(0xFF182229)
+                                          : Colors.white
+                                              .withValues(alpha: 0.94),
+                                      foregroundColor: isDark
+                                          ? const Color(0xFFE9EDEF)
+                                          : _kWaHeaderLight,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 8,
+                                      ),
+                                    ),
+                                    icon: _loadingOlder
+                                        ? const SizedBox.square(
+                                            dimension: 14,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: _kWaAccentGreen,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.history_rounded,
+                                            size: 16,
+                                          ),
+                                    label: Text(
+                                      _loadingOlder
+                                          ? 'Loading older messages…'
+                                          : 'Load older messages',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }
                             final idx = messages.length - 1 - reverseIndex;
                             final item = messages[idx];
                             final prevItem = idx > 0 ? messages[idx - 1] : null;

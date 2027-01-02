@@ -100,6 +100,18 @@ class _OvertimeAndCampaignRepo extends HrmsRepository {
       ];
 
   @override
+  Future<CrmContactsPage> crmContactsPage({
+    String? search,
+    String? category,
+    int limit = 200,
+    int offset = 0,
+  }) async =>
+      CrmContactsPage(
+        items: offset == 0 ? contacts : const [],
+        total: contacts.length,
+      );
+
+  @override
   Future<List<Map<String, dynamic>>> crmContacts({
     String? search,
     String? category,

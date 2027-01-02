@@ -3645,15 +3645,66 @@ class HrmsRepository {
   // WhatsApp CRM & Customers / OCR Scanner
   // ---------------------------------------------------------------------------
 
+  Future<CrmConversationsPage> crmConversationsPage({
+    String? search,
+    String? status,
+    int limit = 200,
+    int offset = 0,
+  }) async {
+    final cleanStatus = (status ?? '').trim().toLowerCase();
+    final response = await _api.get('/crm/conversations', query: {
+      'limit': limit,
+      'offset': offset,
+      if (cleanStatus.isNotEmpty && cleanStatus != 'all') 'status': cleanStatus,
+      if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+    });
+    final rawList = response['data'];
+    final items = rawList is List
+        ? rawList
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final rawTotal = response['total'];
+    final total = rawTotal is num
+        ? rawTotal.toInt()
+        : int.tryParse('${rawTotal ?? ''}') ?? items.length;
+    final rawCounts = response['counts'];
+    int? readCount(String key) {
+      if (rawCounts is! Map) return null;
+      final v = rawCounts[key];
+      if (v is num) return v.toInt();
+      return int.tryParse('${v ?? ''}');
+    }
+
+    return CrmConversationsPage(
+      items: items,
+      total: total < items.length ? items.length : total,
+      allCount: readCount('all'),
+      unreadCount: readCount('unread'),
+      openCount: readCount('open'),
+      closedCount: readCount('closed'),
+    );
+  }
+
   Future<List<Map<String, dynamic>>> crmConversations({String? search}) =>
       _list('/crm/conversations', query: {
-        'limit': 50,
+        'limit': 500,
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
       });
 
+  Future<List<Map<String, dynamic>>> crmMessagesPage(
+    String conversationId, {
+    int limit = 100,
+    int offset = 0,
+  }) =>
+      _list('/crm/conversations/$conversationId/messages', query: {
+        'limit': limit,
+        'offset': offset,
+      });
+
   Future<List<Map<String, dynamic>>> crmMessages(String conversationId) =>
-      _list('/crm/conversations/$conversationId/messages',
-          query: {'limit': 100});
+      crmMessagesPage(conversationId, limit: 100, offset: 0);
 
   Future<Map<String, dynamic>> sendCrmMessage(
           String conversationId, String text) =>
@@ -3701,6 +3752,70 @@ class HrmsRepository {
         await _api.post('/crm/conversations', body: {'contactId': contactId});
     final data = response['data'];
     return data is Map ? Map<String, dynamic>.from(data) : response;
+  }
+
+  Future<CrmContactsPage> crmContactsPage({
+    String? search,
+    String? category,
+    int limit = 200,
+    int offset = 0,
+  }) async {
+    final response = await _api.get('/crm/contacts', query: {
+      'limit': limit,
+      'offset': offset,
+      if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+      if (category != null && category.trim().isNotEmpty && category != 'ALL')
+        'category': category.trim(),
+    });
+    final rawList = response['data'];
+    final items = rawList is List
+        ? rawList
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final rawTotal = response['total'];
+    final total = rawTotal is num
+        ? rawTotal.toInt()
+        : int.tryParse('${rawTotal ?? ''}') ?? items.length;
+    return CrmContactsPage(
+      items: items,
+      total: total < items.length ? items.length : total,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> crmAllContacts({
+    String? search,
+    String? category,
+    int pageSize = 500,
+    int maxPages = 20,
+  }) async {
+    final merged = <Map<String, dynamic>>[];
+    final seenIds = <String>{};
+    var offset = 0;
+    for (var pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+      final page = await crmContactsPage(
+        search: search,
+        category: category,
+        limit: pageSize,
+        offset: offset,
+      );
+      if (page.items.isEmpty) break;
+      var added = 0;
+      for (final row in page.items) {
+        final id = '${row['id'] ?? ''}'.trim();
+        if (id.isNotEmpty && !seenIds.add(id)) continue;
+        merged.add(row);
+        added++;
+      }
+      offset += page.items.length;
+      if (merged.length >= page.total ||
+          page.items.length < pageSize ||
+          added == 0) {
+        break;
+      }
+    }
+    return merged;
   }
 
   Future<List<Map<String, dynamic>>> crmContacts({
@@ -4830,4 +4945,32 @@ class HrmsRepository {
         .map((item) => Map<String, dynamic>.from(item))
         .toList(growable: false);
   }
+}
+
+class CrmConversationsPage {
+  const CrmConversationsPage({
+    required this.items,
+    required this.total,
+    this.allCount,
+    this.unreadCount,
+    this.openCount,
+    this.closedCount,
+  });
+
+  final List<Map<String, dynamic>> items;
+  final int total;
+  final int? allCount;
+  final int? unreadCount;
+  final int? openCount;
+  final int? closedCount;
+}
+
+class CrmContactsPage {
+  const CrmContactsPage({
+    required this.items,
+    required this.total,
+  });
+
+  final List<Map<String, dynamic>> items;
+  final int total;
 }

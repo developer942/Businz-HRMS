@@ -105,6 +105,18 @@ class _FeatureStubRepo extends HrmsRepository {
       ];
 
   @override
+  Future<CrmContactsPage> crmContactsPage({
+    String? search,
+    String? category,
+    int limit = 200,
+    int offset = 0,
+  }) async =>
+      CrmContactsPage(
+        items: offset == 0 ? contacts : const [],
+        total: contacts.length,
+      );
+
+  @override
   Future<List<Map<String, dynamic>>> crmContacts({
     String? search,
     String? category,
@@ -153,7 +165,11 @@ class _FeatureStubRepo extends HrmsRepository {
 
   // Dashboard minimal stubs
   @override
-  Future<Map<String, dynamic>> shiftStatus(String employeeId) async => const {
+  Future<Map<String, dynamic>> shiftStatus(
+    String employeeId, {
+    bool forceRefresh = false,
+  }) async =>
+      const {
         'state': 'NOT_CHECKED_IN',
         'canCheckIn': true,
         'canCheckOut': false,
@@ -163,7 +179,10 @@ class _FeatureStubRepo extends HrmsRepository {
       };
 
   @override
-  Future<Map<String, dynamic>> leaveBalances(String employeeId) async =>
+  Future<Map<String, dynamic>> leaveBalances(
+    String employeeId, {
+    bool forceRefresh = false,
+  }) async =>
       const {'totalPaidRemaining': 12};
 
   @override

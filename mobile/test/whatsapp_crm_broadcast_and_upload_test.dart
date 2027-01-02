@@ -51,6 +51,72 @@ class _FakeWhatsAppRepo extends HrmsRepository {
   String? lastConversationStatus;
 
   @override
+  Future<CrmConversationsPage> crmConversationsPage({
+    String? search,
+    String? status,
+    int limit = 200,
+    int offset = 0,
+  }) async {
+    final all = await crmConversations(search: search);
+    final st = (status ?? '').trim().toLowerCase();
+    final filtered = all.where((r) {
+      if (st.isEmpty || st == 'all') return true;
+      if (st == 'unread') {
+        return (int.tryParse('${r['unreadCount'] ?? 0}') ?? 0) > 0;
+      }
+      return '${r['status'] ?? 'open'}'.toLowerCase() == st;
+    }).toList();
+    final slice = offset >= filtered.length
+        ? const <Map<String, dynamic>>[]
+        : filtered.sublist(
+            offset,
+            (offset + limit).clamp(0, filtered.length),
+          );
+    return CrmConversationsPage(
+      items: slice,
+      total: filtered.length,
+      allCount: all.length,
+      unreadCount: all
+          .where((r) => (int.tryParse('${r['unreadCount'] ?? 0}') ?? 0) > 0)
+          .length,
+      openCount: all
+          .where((r) => '${r['status'] ?? 'open'}'.toLowerCase() == 'open')
+          .length,
+      closedCount: all
+          .where((r) => '${r['status'] ?? 'open'}'.toLowerCase() == 'closed')
+          .length,
+    );
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> crmMessagesPage(
+    String conversationId, {
+    int limit = 100,
+    int offset = 0,
+  }) async {
+    if (offset > 0) return const [];
+    return crmMessages(conversationId);
+  }
+
+  @override
+  Future<CrmContactsPage> crmContactsPage({
+    String? search,
+    String? category,
+    int limit = 200,
+    int offset = 0,
+  }) async {
+    final all = await crmContacts(
+      search: search,
+      category: category,
+      limit: limit,
+    );
+    final slice = offset >= all.length
+        ? const <Map<String, dynamic>>[]
+        : all.sublist(offset, (offset + limit).clamp(0, all.length));
+    return CrmContactsPage(items: slice, total: all.length);
+  }
+
+  @override
   Future<List<Map<String, dynamic>>> crmConversations({String? search}) async {
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final rows = <Map<String, dynamic>>[
@@ -509,7 +575,7 @@ void main() {
         // Both conversations visible with unread badge "2"
         expect(find.text('MRS. SUJTHA'), findsOneWidget);
         expect(find.text('Borem Srinivas'), findsOneWidget);
-        expect(find.text('2'), findsOneWidget);
+        expect(find.text('2'), findsAtLeastNWidgets(1));
 
         // Quick Unread filter hides read/closed conversation
         await tester.tap(find.text('Unread'));
