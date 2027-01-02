@@ -221,7 +221,9 @@ export const getLeaveBalances = async (req: Request, res: Response, next: NextFu
 
     const companyId = req.tenant?.companyId || user.company_id || 'company-a';
     const employeeId = isHrOrAdmin ? requestedEmpId : (user.employeeId || requestedEmpId);
-    const balances = await leaveRepository.getLeaveBalances(employeeId, companyId);
+    const rawYear = req.query.year ? Number(req.query.year) : undefined;
+    const targetYear = rawYear && Number.isInteger(rawYear) && rawYear >= 2000 && rawYear <= 2100 ? rawYear : undefined;
+    const balances = await leaveRepository.getLeaveBalances(employeeId, companyId, targetYear);
 
     res.status(200).json({
       success: true,

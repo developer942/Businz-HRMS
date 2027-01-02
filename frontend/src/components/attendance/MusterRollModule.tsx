@@ -363,13 +363,15 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     const empUid = (emp.id || '').toLowerCase().trim();
     const empName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim().toLowerCase();
 
+    const cellYear = Number(normDate.slice(0, 4)) || undefined;
     const allBalances = getEmployeeLeaveTypeBalances(
       emp.employeeId || emp.id,
       `${emp.firstName || ''} ${emp.lastName || ''}`.trim(),
       masterLeavePolicies || [],
       leavePolicies || [],
       leaveRequests || [],
-      emp
+      emp,
+      cellYear
     );
     const paidBalances: EmployeeLeaveTypeBalance[] = allBalances.filter(b => b.isPaid);
 

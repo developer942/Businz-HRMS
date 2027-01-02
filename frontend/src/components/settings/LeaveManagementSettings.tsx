@@ -3,6 +3,7 @@ import { useHRMS } from '../../context/HRMSContext';
 import { MasterLeavePolicy, LeaveTypeConfig } from '../../types/settings';
 import { SandwichCondition } from '../../types/sandwichLeave';
 import { isCeoRole, isHrRole, isCeoOrHrRole } from '../../utils/roleAccess';
+import { getTodayKolkata } from '../../utils/requestValidation';
 import {
   CalendarDays,
   Plus,
@@ -92,8 +93,11 @@ export const LeaveManagementSettings: React.FC = () => {
     return result;
   }, [orgStructure?.employmentTypes, employmentTypes, employees]);
 
+  const defaultEffectiveDate = `${getTodayKolkata().slice(0, 4)}-01-01`;
+
   const [form, setForm] = useState<{
     policyName: string;
+    effectiveDate: string;
     frequency: 'MONTH' | 'YEAR';
     quotaDays: number;
     leaveType: string;
@@ -113,6 +117,7 @@ export const LeaveManagementSettings: React.FC = () => {
     encashmentCalculationBase: 'BASIC' | 'GROSS';
   }>({
     policyName: '',
+    effectiveDate: defaultEffectiveDate,
     frequency: 'MONTH',
     quotaDays: 1,
     leaveType: 'Casual Leave (CL)',
@@ -137,6 +142,7 @@ export const LeaveManagementSettings: React.FC = () => {
     setStaffSearch('');
     setForm({
       policyName: 'Casual Leave Policy',
+      effectiveDate: `${getTodayKolkata().slice(0, 4)}-01-01`,
       frequency: 'MONTH',
       quotaDays: 1,
       leaveType: 'Casual Leave (CL)',
@@ -217,6 +223,7 @@ export const LeaveManagementSettings: React.FC = () => {
 
     setForm({
       policyName: p.policyName,
+      effectiveDate: p.effectiveDate || `${getTodayKolkata().slice(0, 4)}-01-01`,
       frequency,
       quotaDays,
       leaveType: matchedStandard || (leaveTypeName ? 'CUSTOM' : 'Casual Leave (CL)'),
@@ -301,7 +308,7 @@ export const LeaveManagementSettings: React.FC = () => {
       applicableBranches: 'ALL' as const,
       applicableEmploymentType,
       applicableGender,
-      effectiveDate: editingPolicy?.effectiveDate || '2026-01-01',
+      effectiveDate: form.effectiveDate || editingPolicy?.effectiveDate || `${getTodayKolkata().slice(0, 4)}-01-01`,
       status: editingPolicy?.status === 'Archived' ? ('Inactive' as const) : (editingPolicy?.status || ('Active' as const)),
       leaveTypes,
       allowCarryForward: form.allowCarryForward,
@@ -1065,6 +1072,21 @@ export const LeaveManagementSettings: React.FC = () => {
                     />
                   </div>
                 )}
+
+                {/* Effective From Date (annual / mid-year policy cycle start) */}
+                <div>
+                  <label className="lm-field-label" htmlFor="lm-effective-date">
+                    <span>Effective From</span>
+                    <span className="lm-field-hint-badge">Annual reset every Jan 1; prior-year leaves never deduct</span>
+                  </label>
+                  <input
+                    id="lm-effective-date"
+                    type="date"
+                    className="lm-input"
+                    value={form.effectiveDate}
+                    onChange={e => setForm(prev => ({ ...prev, effectiveDate: e.target.value }))}
+                  />
+                </div>
 
                 {/* Row 2: Leave Quota + Pay Treatment */}
                 <div className="lm-form-grid-2">

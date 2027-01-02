@@ -589,8 +589,50 @@ class HrmsRepository {
     final empAttendance = results[2] as List<Map<String, dynamic>>;
     final holidayList = results[3] as List<Map<String, dynamic>>;
 
+    final nowIst = OvertimeCalculator.istNow();
+    final activeYear = nowIst.year;
+    final yearStart = '$activeYear-01-01';
+    final yearEnd = '$activeYear-12-31';
+
+    String normIsoDate(dynamic raw) {
+      final s = (raw ?? '').toString().trim();
+      if (s.length >= 10 && RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s)) {
+        return s.substring(0, 10);
+      }
+      return '';
+    }
+
+    double daysInWindow(
+      Map<String, dynamic> leave,
+      String winStart,
+      String winEnd,
+    ) {
+      final sIso = normIsoDate(leave['startDate'] ?? leave['start_date']);
+      if (sIso.isEmpty) return 0;
+      final eIsoRaw = normIsoDate(leave['endDate'] ?? leave['end_date']);
+      final eIso = eIsoRaw.isNotEmpty ? eIsoRaw : sIso;
+      if (eIso.compareTo(winEnd) > 0 && sIso.compareTo(winEnd) > 0) return 0;
+      if (eIso.compareTo(winStart) < 0 || sIso.compareTo(winEnd) > 0) return 0;
+      final totalDays =
+          (num.tryParse('${leave['daysCount'] ?? leave['days_count'] ?? 1}') ??
+                  1)
+              .toDouble()
+              .clamp(0.5, 365.0);
+      if (sIso.compareTo(winStart) >= 0 && eIso.compareTo(winEnd) <= 0) {
+        return totalDays;
+      }
+      final oStart = sIso.compareTo(winStart) > 0 ? sIso : winStart;
+      final oEnd = eIso.compareTo(winEnd) < 0 ? eIso : winEnd;
+      final sDt = DateTime.tryParse(oStart);
+      final eDt = DateTime.tryParse(oEnd);
+      if (sDt == null || eDt == null || eDt.isBefore(sDt)) return 0;
+      final overlap = eDt.difference(sDt).inDays + 1;
+      return overlap < totalDays ? overlap.toDouble() : totalDays;
+    }
+
     final categories = <Map<String, dynamic>>[];
     final seenNames = <String>{};
+    final bucketCycleStart = <String, String>{};
 
     if (settingRows.isNotEmpty && settingRows.first['setting_val'] is List) {
       for (final rawPolicy in settingRows.first['setting_val'] as List) {
@@ -598,6 +640,11 @@ class HrmsRepository {
         final status =
             (rawPolicy['status'] ?? 'Active').toString().toLowerCase();
         if (status != 'active') continue;
+        final effIso = normIsoDate(rawPolicy['effectiveDate']);
+        if (effIso.isNotEmpty && effIso.compareTo(yearEnd) > 0) continue;
+        final cycleStart = (effIso.isNotEmpty && effIso.compareTo(yearStart) > 0)
+            ? effIso
+            : yearStart;
         final types = rawPolicy['leaveTypes'];
         if (types is! List) continue;
         for (final t in types) {
@@ -605,6 +652,7 @@ class HrmsRepository {
           final name = (t['name'] ?? '').toString().trim();
           final key = name.toLowerCase();
           if (name.isEmpty || !seenNames.add(key)) continue;
+          bucketCycleStart[key] = cycleStart;
           final isPaid = t['isPaid'] != false;
           final quota =
               num.tryParse('${t['quotaPerYear'] ?? (isPaid ? 1 : 12)}') ??
@@ -712,20 +760,27 @@ class HrmsRepository {
     for (final leave in empLeaves) {
       final type = (leave['leaveType'] ?? leave['leave_type'] ?? '').toString();
       if (isWfh(type)) continue;
+      if (daysInWindow(leave, yearStart, yearEnd) <= 0) continue;
       final status = (leave['status'] ?? '').toString().toLowerCase();
-      final days =
-          (num.tryParse('${leave['daysCount'] ?? leave['days_count'] ?? 1}') ??
-                  1)
-              .toDouble()
-              .clamp(0.5, 365.0);
       if (status == 'approved') {
         if (isUnpaid(type) || primaryPaid == null) {
-          unpaidCat['usedDays'] = (unpaidCat['usedDays'] as double) + days;
+          final cStart =
+              bucketCycleStart[unpaidCat['name'].toString().toLowerCase()] ??
+                  yearStart;
+          final days = daysInWindow(leave, cStart, yearEnd);
+          if (days > 0) {
+            unpaidCat['usedDays'] = (unpaidCat['usedDays'] as double) + days;
+          }
         } else {
           final target = paidCats.firstWhere(
             (c) => matchesType(type, c['name'].toString()),
             orElse: () => primaryPaid,
           );
+          final cStart =
+              bucketCycleStart[target['name'].toString().toLowerCase()] ??
+                  yearStart;
+          final days = daysInWindow(leave, cStart, yearEnd);
+          if (days <= 0) continue;
           final avail = ((target['annualQuota'] as double) -
                   (target['usedDays'] as double))
               .clamp(0.0, 999.0);
@@ -742,14 +797,26 @@ class HrmsRepository {
         }
       } else if (status == 'pending') {
         if (isUnpaid(type)) {
-          unpaidCat['pendingDays'] =
-              (unpaidCat['pendingDays'] as double) + days;
+          final cStart =
+              bucketCycleStart[unpaidCat['name'].toString().toLowerCase()] ??
+                  yearStart;
+          final days = daysInWindow(leave, cStart, yearEnd);
+          if (days > 0) {
+            unpaidCat['pendingDays'] =
+                (unpaidCat['pendingDays'] as double) + days;
+          }
         } else if (primaryPaid != null) {
           final target = paidCats.firstWhere(
             (c) => matchesType(type, c['name'].toString()),
             orElse: () => primaryPaid,
           );
-          target['pendingDays'] = (target['pendingDays'] as double) + days;
+          final cStart =
+              bucketCycleStart[target['name'].toString().toLowerCase()] ??
+                  yearStart;
+          final days = daysInWindow(leave, cStart, yearEnd);
+          if (days > 0) {
+            target['pendingDays'] = (target['pendingDays'] as double) + days;
+          }
         }
       }
     }
@@ -764,16 +831,12 @@ class HrmsRepository {
         (totalAnnualQuota - totalPaidUsed).clamp(0.0, 999.0);
     final approvedUnpaidDays = unpaidCat['usedDays'] as double;
 
-    // Count Absent / Rejected Leave LOP days in current month
+    // Count Absent / Rejected Leave LOP days strictly in current leave year (`activeYear`)
     double rejectedAbsent = 0;
     double uninformedAbsent = 0;
-    final now = DateTime.now();
     final todayStr =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-    final holidayDates = holidayList
-        .map((h) => (h['date'] ?? '').toString().split('T').first)
-        .where((s) => s.length == 10)
-        .toSet();
+        '${nowIst.year}-${nowIst.month.toString().padLeft(2, '0')}-${nowIst.day.toString().padLeft(2, '0')}';
+    final holidayDates = _expandPaidHolidayDates(holidayList);
     final attByDate = <String, Map<String, dynamic>>{};
     for (final a in empAttendance) {
       final d = (a['date'] ?? a['shiftDate'] ?? a['shift_date'] ?? '')
@@ -791,6 +854,8 @@ class HrmsRepository {
           .split('T')
           .first;
       if (s.length == 10 &&
+          s.compareTo(yearStart) >= 0 &&
+          s.compareTo(yearEnd) <= 0 &&
           s.compareTo(todayStr) < 0 &&
           !holidayDates.contains(s)) {
         final att = attByDate[s];
@@ -822,7 +887,7 @@ class HrmsRepository {
 
     return {
       'employeeId': employeeId,
-      'year': now.year,
+      'year': activeYear,
       'totalAnnualQuota': totalAnnualQuota,
       'totalPaidUsed': totalPaidUsed,
       'totalPaidPending': totalPaidPending,

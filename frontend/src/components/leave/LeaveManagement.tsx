@@ -489,15 +489,17 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
 
   const applicantLeaveBalances = useMemo(() => {
     if (!showModal && !isEmployeeRole) return [];
+    const parsedYear = Number(normalizeToYYYYMMDD(form.startDate || '')?.slice(0, 4) || 0) || undefined;
     return getEmployeeLeaveTypeBalances(
       targetEmpId,
       applicantName,
       masterLeavePolicies,
       leavePolicies,
       leaveRequests,
-      selectedApplicant
+      selectedApplicant,
+      parsedYear
     );
-  }, [showModal, isEmployeeRole, targetEmpId, applicantName, masterLeavePolicies, leavePolicies, leaveRequests, selectedApplicant]);
+  }, [showModal, isEmployeeRole, targetEmpId, applicantName, masterLeavePolicies, leavePolicies, leaveRequests, selectedApplicant, form.startDate]);
 
   const myLeaveSummary = useMemo<ReturnType<typeof getEmployeeTotalLeaveSummary>>(() => {
     if (!isEmployeeRole) {
@@ -527,6 +529,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
   const inspectApplicantSummary = useMemo(() => {
     if (!inspectLeave) return null;
     const emp = employeeByKeyMap.get(inspectLeave.employeeId);
+    const leaveYear = Number(normalizeToYYYYMMDD(inspectLeave.startDate || '')?.slice(0, 4) || 0) || undefined;
     return getEmployeeTotalLeaveSummary(
       emp?.employeeId || inspectLeave.employeeId,
       inspectLeave.employeeName,
@@ -535,7 +538,8 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
       leaveRequests,
       emp,
       attendanceRecords,
-      holidayPolicies
+      holidayPolicies,
+      leaveYear
     );
   }, [inspectLeave, employeeByKeyMap, masterLeavePolicies, leavePolicies, leaveRequests, attendanceRecords, holidayPolicies]);
 

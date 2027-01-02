@@ -63,6 +63,49 @@ const normalizeDateStr = (val?: string | null): string => {
   return '';
 };
 
+export const resolveLeavePolicyCycleWindow = (
+  effectiveDate?: string | null,
+  targetYear?: number
+): { start: string; end: string; year: number } | null => {
+  const year =
+    targetYear && Number.isInteger(targetYear) && targetYear >= 2000 && targetYear <= 2100
+      ? targetYear
+      : Number(getTodayKolkata().slice(0, 4)) || new Date().getFullYear();
+  const yearStart = `${year}-01-01`;
+  const yearEnd = `${year}-12-31`;
+  const normEff = normalizeDateStr(effectiveDate || '');
+  if (normEff) {
+    if (normEff > yearEnd) return null;
+    if (normEff > yearStart) {
+      return { start: normEff, end: yearEnd, year };
+    }
+  }
+  return { start: yearStart, end: yearEnd, year };
+};
+
+export const countLeaveDaysInWindow = (
+  leave: { startDate?: string | null; endDate?: string | null; daysCount?: number },
+  windowStart: string,
+  windowEnd: string
+): number => {
+  const sIso = normalizeDateStr(leave.startDate || '');
+  if (!sIso) return 0;
+  const eIso = normalizeDateStr(leave.endDate || '') || sIso;
+  if (eIso < windowStart || sIso > windowEnd) return 0;
+
+  const totalDays = Math.max(0.5, Number(leave.daysCount) || 1);
+  if (sIso >= windowStart && eIso <= windowEnd) {
+    return totalDays;
+  }
+  const overlapStart = sIso > windowStart ? sIso : windowStart;
+  const overlapEnd = eIso < windowEnd ? eIso : windowEnd;
+  const sMs = new Date(`${overlapStart}T12:00:00Z`).getTime();
+  const eMs = new Date(`${overlapEnd}T12:00:00Z`).getTime();
+  if (Number.isNaN(sMs) || Number.isNaN(eMs) || eMs < sMs) return 0;
+  const overlapCal = Math.floor((eMs - sMs) / 86400000) + 1;
+  return Math.min(totalDays, Math.max(0, overlapCal));
+};
+
 const isPolicyApplicableToEmp = (policy: any, emp: any, employeeId: string): boolean => {
   if (!policy || String(policy.status || '').toLowerCase() !== 'active') return false;
   const normId = String(emp?.employeeId || employeeId || '').trim().toLowerCase();
@@ -660,7 +703,19 @@ export class LeaveRepository {
     return updatedRecord;
   }
 
-  async getLeaveBalances(employeeId: string, companyId = 'company-a'): Promise<LeaveBalance & Record<string, any>> {
+  async getLeaveBalances(
+    employeeId: string,
+    companyId = 'company-a',
+    targetYear?: number
+  ): Promise<LeaveBalance & Record<string, any>> {
+    const todayStr = getTodayKolkata();
+    const currentYear =
+      targetYear && Number.isInteger(targetYear) && targetYear >= 2000 && targetYear <= 2100
+        ? targetYear
+        : Number(todayStr.slice(0, 4)) || new Date().getFullYear();
+    const yearStart = `${currentYear}-01-01`;
+    const yearEnd = `${currentYear}-12-31`;
+
     const emp = await employeeRepository.getEmployeeById(employeeId, companyId).catch(() => null);
     const canonicalEmpCode = emp?.employeeId || employeeId;
     const empLeavesAll = await this.getLeaves({ employeeId: canonicalEmpCode, companyId });
@@ -726,12 +781,23 @@ export class LeaveRepository {
       policyName: string;
     }>();
 
-    const activeMaster = masterPolicies.filter((p) => isPolicyApplicableToEmp(p, emp, canonicalEmpCode));
+    const bucketCycleByKey = new Map<string, { start: string; end: string }>();
+    const activeMaster = masterPolicies.filter(
+      (p) =>
+        isPolicyApplicableToEmp(p, emp, canonicalEmpCode) &&
+        Boolean(resolveLeavePolicyCycleWindow(p?.effectiveDate, currentYear))
+    );
     if (activeMaster.length > 0) {
       for (const p of activeMaster) {
+        const cycle = resolveLeavePolicyCycleWindow(p?.effectiveDate, currentYear) || {
+          start: yearStart,
+          end: yearEnd,
+          year: currentYear,
+        };
         for (const t of Array.isArray(p.leaveTypes) ? p.leaveTypes : []) {
           const key = String(t.name || '').toLowerCase().trim();
           if (!key || balanceMap.has(key)) continue;
+          bucketCycleByKey.set(key, { start: cycle.start, end: cycle.end });
           const isPaid = t.isPaid !== false;
           const baseQuota = Number(t.quotaPerYear) || (isPaid ? 1 : 0);
           const carry = p.allowCarryForward ? Math.min(Number(p.maxCarryForwardDays) || 5, 5) : 0;
@@ -811,29 +877,46 @@ export class LeaveRepository {
     const primaryPaidFallback =
       paidCategories.find((c) => !c.name.toLowerCase().includes('sick')) || paidCategories[0];
 
-    // Allocate Approved & Pending non-WFH leaves chronologically
-    const nonWfhLeaves = empLeavesAll.filter((l) => !isWfhLeaveType(l.leaveType));
+    // Allocate Approved & Pending non-WFH leaves strictly within the active leave year (`currentYear`)
+    const nonWfhLeaves = empLeavesAll.filter(
+      (l) => !isWfhLeaveType(l.leaveType) && countLeaveDaysInWindow(l, yearStart, yearEnd) > 0
+    );
     const approvedLeaves = nonWfhLeaves
       .filter((l) => String(l.status || '').toLowerCase() === 'approved')
       .sort((a, b) => normalizeDateStr(a.startDate).localeCompare(normalizeDateStr(b.startDate)));
     const pendingLeaves = nonWfhLeaves.filter((l) => String(l.status || '').toLowerCase() === 'pending');
 
+    const cycleWindowFor = (cat?: { name: string }) => {
+      const k = String(cat?.name || '').toLowerCase().trim();
+      return bucketCycleByKey.get(k) || { start: yearStart, end: yearEnd };
+    };
+
     for (const l of approvedLeaves as any[]) {
-      const totalDays = Math.max(0.5, Number(l.daysCount) || 1);
+      const fullDays = Math.max(0.5, Number(l.daysCount) || 1);
       const isOverriddenUnpaid = l.hrOverride?.isOverridden && l.hrOverride?.adjustedPayType === 'UNPAID_LEAVE';
       if (isExplicitUnpaidType(l.leaveType) || isOverriddenUnpaid) {
-        unpaidCategory.usedDays += totalDays;
+        const win = cycleWindowFor(unpaidCategory);
+        const daysInWin = countLeaveDaysInWindow(l, win.start, win.end);
+        if (daysInWin > 0) unpaidCategory.usedDays += daysInWin;
         continue;
       }
       const matchedPaid =
         paidCategories.find((c) => isMatchingPolicyLeaveType(l.leaveType, c.name)) || primaryPaidFallback;
       if (!matchedPaid) {
-        unpaidCategory.usedDays += totalDays;
+        const daysInWin = countLeaveDaysInWindow(l, yearStart, yearEnd);
+        if (daysInWin > 0) unpaidCategory.usedDays += daysInWin;
         continue;
       }
-      const explicitUnpaid = Math.max(0, Number(l.unpaidDaysCount) || 0);
+      const win = cycleWindowFor(matchedPaid);
+      const totalDays = countLeaveDaysInWindow(l, win.start, win.end);
+      if (totalDays <= 0) continue;
+
+      const scale = totalDays / fullDays;
+      const explicitUnpaid = Math.max(0, Number(l.unpaidDaysCount) || 0) * scale;
       const requestedPaid =
-        l.paidDaysCount !== undefined ? Math.max(0, Number(l.paidDaysCount)) : Math.max(0, totalDays - explicitUnpaid);
+        l.paidDaysCount !== undefined
+          ? Math.min(totalDays, Math.max(0, Number(l.paidDaysCount) * scale))
+          : Math.max(0, totalDays - explicitUnpaid);
       const availableQuota = Math.max(0, matchedPaid.annualQuota - matchedPaid.usedDays);
       const actualPaid = Math.min(requestedPaid, availableQuota);
       const overflowUnpaid = Math.max(0, totalDays - actualPaid);
@@ -846,15 +929,18 @@ export class LeaveRepository {
     }
 
     for (const l of pendingLeaves as any[]) {
-      const totalDays = Math.max(0.5, Number(l.daysCount) || 1);
       if (isExplicitUnpaidType(l.leaveType)) {
-        unpaidCategory.pendingDays += totalDays;
+        const win = cycleWindowFor(unpaidCategory);
+        const daysInWin = countLeaveDaysInWindow(l, win.start, win.end);
+        if (daysInWin > 0) unpaidCategory.pendingDays += daysInWin;
         continue;
       }
       const matchedPaid =
         paidCategories.find((c) => isMatchingPolicyLeaveType(l.leaveType, c.name)) || primaryPaidFallback;
       if (matchedPaid) {
-        matchedPaid.pendingDays += totalDays;
+        const win = cycleWindowFor(matchedPaid);
+        const daysInWin = countLeaveDaysInWindow(l, win.start, win.end);
+        if (daysInWin > 0) matchedPaid.pendingDays += daysInWin;
       }
     }
 
@@ -868,11 +954,9 @@ export class LeaveRepository {
     const totalPaidRemaining = Math.max(0, totalAnnualQuota - totalPaidUsed);
     const approvedUnpaidDays = unpaidCategory.usedDays;
 
-    // Compute Absent / Rejected Leave LOP for current month (matching Web leaveQuotaService.ts)
+    // Compute Absent / Rejected Leave LOP strictly within the active leave year (`currentYear`)
     let rejectedLeaveAbsentDays = 0;
     let uninformedAbsentDays = 0;
-    const todayStr = getTodayKolkata();
-    const currentYear = Number(todayStr.slice(0, 4)) || new Date().getFullYear();
 
     if (attendanceRows.length > 0) {
       const currentYM = todayStr.slice(0, 7);
@@ -932,20 +1016,24 @@ export class LeaveRepository {
       const candidateDates = new Set<string>();
       const [yNum, mNum] = currentYM.split('-').map(Number);
       const todayDay = Number(todayStr.slice(8, 10));
-      for (let day = 1; day < todayDay; day++) {
-        const dStr = `${yNum}-${String(mNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        if (dStr >= earliestAtt && dStr >= empJoin && dStr >= monthStart) candidateDates.add(dStr);
+      if (yNum === currentYear) {
+        for (let day = 1; day < todayDay; day++) {
+          const dStr = `${yNum}-${String(mNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+          if (dStr >= earliestAtt && dStr >= empJoin && dStr >= monthStart) candidateDates.add(dStr);
+        }
       }
       for (const l of empLeavesAll.filter((x) => String(x.status || '').toLowerCase() === 'rejected')) {
         const s = normalizeDateStr(l.startDate);
         const e = normalizeDateStr(l.endDate) || s;
-        if (!s) continue;
+        if (!s || e < yearStart || s > yearEnd) continue;
         const cur = new Date(`${s}T12:00:00`);
         const endObj = new Date(`${e}T12:00:00`);
         let guard = 0;
         while (cur <= endObj && guard < 60) {
           const dStr = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
-          if (dStr < todayStr && dStr >= earliestAtt && dStr >= empJoin) candidateDates.add(dStr);
+          if (dStr >= yearStart && dStr <= yearEnd && dStr < todayStr && dStr >= earliestAtt && dStr >= empJoin) {
+            candidateDates.add(dStr);
+          }
           cur.setDate(cur.getDate() + 1);
           guard++;
         }

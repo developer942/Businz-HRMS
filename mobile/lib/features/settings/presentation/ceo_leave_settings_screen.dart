@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
@@ -198,7 +197,7 @@ class _CeoLeaveSettingsScreenState
               'applicableDepartments': 'ALL',
               'applicableDesignations': 'ALL',
               'applicableBranches': 'ALL',
-              'effectiveFrom': '2026-01-01',
+              'effectiveFrom': '${DateTime.now().year}-01-01',
               'createdAt': now,
               'createdBy': actor,
               'version': 1,
@@ -856,7 +855,7 @@ class _LeavePolicyEditorSheetState extends State<_LeavePolicyEditorSheet> {
       'applicableEmploymentType': 'ALL',
       'applicableGender': 'ALL',
       'effectiveDate': (widget.existing?['effectiveDate'] ??
-              DateFormat('yyyy-MM-dd').format(DateTime.now()))
+              '${DateTime.now().year}-01-01')
           .toString(),
       'status': (widget.existing?['status'] ?? 'Active').toString(),
       'version': ((widget.existing?['version'] as num?)?.toInt() ?? 0) + 1,
