@@ -4309,20 +4309,20 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
           <table className="attendance-log-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
             <thead>
               <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left' }}>
-                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Date</th>
+                <th style={{ padding: '12px 16px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Date</th>
                 {showEmployeeCol && (
                   <>
-                    <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Employee</th>
-                    <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Department</th>
+                    <th style={{ padding: '12px 16px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Employee</th>
+                    <th style={{ padding: '12px 16px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Department</th>
                   </>
                 )}
-                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Method</th>
-                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Check-In</th>
-                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Check-Out</th>
-                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>Working Hrs</th>
-                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>OT Hrs</th>
-                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>OT Amount</th>
-                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'left' }}>Status</th>
+                <th style={{ padding: '12px 16px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Method</th>
+                <th style={{ padding: '12px 16px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Check-In</th>
+                <th style={{ padding: '12px 16px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Check-Out</th>
+                <th style={{ padding: '12px 16px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>Working Hrs</th>
+                <th style={{ padding: '12px 16px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>OT Hrs</th>
+                <th style={{ padding: '12px 16px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>OT Amount</th>
+                <th style={{ padding: '12px 16px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'left' }}>Status</th>
               </tr>
             </thead>
             <tbody>
@@ -4398,7 +4398,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                     )}
 
                     {/* Attendance Method */}
-                    <td style={{ padding: '11px 14px', whiteSpace: 'nowrap' }}>
+                    <td style={{ padding: '12px 16px', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
                       {(() => {
                         const empMatch = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
                         const rawMethod = (rec as any).attendanceMethod || empMatch?.attendanceMethod || rec.method || 'Face Attendance';
@@ -4410,24 +4410,53 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                               : rawMethod;
                         const isTrack = normalizedLabel === 'Tracking Field';
                         const isFlex = normalizedLabel === 'Flexible';
+                        const isBio = normalizedLabel === 'Biometric Fingerprint';
                         const src = rec.punchSource || (String(rec.method || '').toLowerCase().includes('biometric') ? 'Biometric' : undefined);
+                        const srcColor =
+                          src === 'Biometric'
+                            ? '#0E7490'
+                            : src === 'Mobile + Biometric'
+                              ? '#1D4ED8'
+                              : src === 'Manual'
+                                ? '#B45309'
+                                : '#64748B';
+                        const srcDotColor =
+                          src === 'Biometric'
+                            ? '#0E7490'
+                            : src === 'Mobile + Biometric'
+                              ? '#2563EB'
+                              : src === 'Manual'
+                                ? '#D97706'
+                                : '#94A3B8';
                         return (
-                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+                          <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'center', gap: '4px' }}>
                             <span
                               data-testid="record-attendance-method"
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                padding: '3px 9px',
+                                gap: '6px',
+                                padding: '3px 10px',
                                 borderRadius: '9999px',
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                                backgroundColor: isTrack ? '#ECFEFF' : isFlex ? '#EEF2FF' : '#F8FAFC',
-                                color: isTrack ? '#0E7490' : isFlex ? '#4338CA' : '#475569',
-                                border: `1px solid ${isTrack ? '#A5F3FC' : isFlex ? '#C7D2FE' : '#E2E8F0'}`,
+                                fontSize: '0.73rem',
+                                fontWeight: 600,
+                                lineHeight: 1.35,
+                                whiteSpace: 'nowrap',
+                                backgroundColor: isTrack ? '#ECFEFF' : isFlex ? '#EEF2FF' : isBio ? '#F0FDFA' : '#F8FAFC',
+                                color: isTrack ? '#0E7490' : isFlex ? '#4338CA' : isBio ? '#0F766E' : '#334155',
+                                border: `1px solid ${isTrack ? '#A5F3FC' : isFlex ? '#C7D2FE' : isBio ? '#99F6E4' : '#E2E8F0'}`,
                               }}
                             >
-                              {normalizedLabel}
+                              <span
+                                style={{
+                                  width: '6px',
+                                  height: '6px',
+                                  borderRadius: '50%',
+                                  flexShrink: 0,
+                                  backgroundColor: isTrack ? '#0E7490' : isFlex ? '#4F46E5' : isBio ? '#0D9488' : '#64748B',
+                                }}
+                              />
+                              <span>{normalizedLabel}</span>
                             </span>
                             {src && (
                               <span
@@ -4435,43 +4464,29 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                                 title={
                                   rec.checkInSource || rec.checkOutSource
                                     ? `In: ${rec.checkInSource || 'Mobile'}${rec.checkOutSource ? ` · Out: ${rec.checkOutSource}${rec.checkOutProvisional ? ' (Provisional)' : ''}` : ''}`
-                                    : undefined
+                                    : `Punch Source: ${src}`
                                 }
                                 style={{
                                   display: 'inline-flex',
                                   alignItems: 'center',
-                                  padding: '2px 8px',
-                                  borderRadius: '9999px',
-                                  fontSize: '0.68rem',
-                                  fontWeight: 700,
-                                  backgroundColor:
-                                    src === 'Biometric'
-                                      ? '#ECFEFF'
-                                      : src === 'Mobile + Biometric'
-                                        ? '#EFF6FF'
-                                        : src === 'Manual'
-                                          ? '#FEF3C7'
-                                          : '#F1F5F9',
-                                  color:
-                                    src === 'Biometric'
-                                      ? '#0E7490'
-                                      : src === 'Mobile + Biometric'
-                                        ? '#1D4ED8'
-                                        : src === 'Manual'
-                                          ? '#B45309'
-                                          : '#475569',
-                                  border: `1px solid ${
-                                    src === 'Biometric'
-                                      ? '#A5F3FC'
-                                      : src === 'Mobile + Biometric'
-                                        ? '#BFDBFE'
-                                        : src === 'Manual'
-                                          ? '#FDE68A'
-                                          : '#E2E8F0'
-                                  }`,
+                                  gap: '6px',
+                                  paddingLeft: '10px',
+                                  fontSize: '0.7rem',
+                                  fontWeight: 600,
+                                  lineHeight: 1.2,
+                                  color: srcColor,
                                 }}
                               >
-                                Source: {src}
+                                <span
+                                  style={{
+                                    width: '6px',
+                                    height: '6px',
+                                    borderRadius: '50%',
+                                    flexShrink: 0,
+                                    backgroundColor: srcDotColor,
+                                  }}
+                                />
+                                <span>{src}</span>
                               </span>
                             )}
                           </div>
@@ -4520,7 +4535,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                     <td
                       data-testid="record-working-hours"
                       title={provisional.isProvisionalPending ? 'Shift in progress' : formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
-                      style={{ padding: '11px 14px', whiteSpace: 'nowrap', color: provisional.isProvisionalPending ? '#0E7490' : '#334155', fontWeight: 600, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
+                      style={{ padding: '12px 16px', whiteSpace: 'nowrap', color: provisional.isProvisionalPending ? '#0E7490' : '#334155', fontWeight: 600, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
                     >
                       {provisional.isProvisionalPending ? 'In Progress' : formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
                     </td>
@@ -4528,13 +4543,13 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                     {/* Daily OT Hours */}
                     <td
                       title={dailyOt.otHrs > 0 ? formatHoursAndMinutes(dailyOt.otHrs) : undefined}
-                      style={{ padding: '11px 14px', whiteSpace: 'nowrap', fontWeight: 500, color: dailyOt.otHrs > 0 ? '#0E7490' : '#64748b', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
+                      style={{ padding: '12px 16px', whiteSpace: 'nowrap', fontWeight: 500, color: dailyOt.otHrs > 0 ? '#0E7490' : '#64748b', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
                     >
                       {dailyOt.otHrs > 0 ? formatHoursAndMinutes(dailyOt.otHrs) : '0h 00m'}
                     </td>
 
                     {/* Daily OT Amount */}
-                    <td style={{ padding: '11px 14px', whiteSpace: 'nowrap', fontWeight: 600, color: dailyOt.otAmount > 0 ? '#0f172a' : '#64748b', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                    <td style={{ padding: '12px 16px', whiteSpace: 'nowrap', fontWeight: 600, color: dailyOt.otAmount > 0 ? '#0f172a' : '#64748b', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                       {formatCurrency(dailyOt.otAmount)}
                     </td>
 

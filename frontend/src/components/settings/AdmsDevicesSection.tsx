@@ -6,10 +6,10 @@ import {
   AlertTriangle,
   Clock,
   ShieldAlert,
-  RefreshCw,
   Edit3,
   Save,
   X,
+  Info,
 } from 'lucide-react';
 import { API_BASE_URL } from '../../config/api';
 import { authService } from '../../services/authService';
@@ -75,8 +75,12 @@ function parseIpList(raw: string): string[] {
     .filter(Boolean);
 }
 
-export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = ({
+export const AdmsDevicesSection: React.FC<{
+  onDevicesChanged?: () => void;
+  refreshTrigger?: number;
+}> = ({
   onDevicesChanged,
+  refreshTrigger = 0,
 }) => {
   const [devices, setDevices] = useState<AdmsDevice[]>([]);
   const [parseErrors, setParseErrors] = useState<AdmsParseError[]>([]);
@@ -129,7 +133,7 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
 
   useEffect(() => {
     loadDevices();
-  }, [loadDevices]);
+  }, [loadDevices, refreshTrigger]);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -241,470 +245,613 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      {/* Header + Add Device CTA */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      {/* Registered ADMS Devices Card */}
       <div
         style={{
           backgroundColor: '#FFFFFF',
-          border: '1px solid #E2E8F0',
-          borderRadius: '14px',
-          padding: '14px 16px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '12px',
+          border: '1px solid #E7ECF3',
+          borderRadius: '16px',
+          boxShadow: '0 1px 3px rgba(15, 23, 42, 0.03)',
+          overflow: 'hidden',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <div>
-            <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '7px' }}>
-              <Cpu size={16} style={{ color: '#0E7490' }} /> Registered ADMS Biometric Devices
-            </div>
-            <div style={{ fontSize: '0.74rem', color: '#64748B', marginTop: '2px' }}>
-              Direct Cloud Server Push for eSSL AiFace Uranus &amp; ZKTeco ADMS terminals. Receives attendance punches only (templates &amp; photos are discarded).
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button
-              type="button"
-              onClick={loadDevices}
-              style={{
-                padding: '7px 11px',
-                borderRadius: '10px',
-                border: '1px solid #E2E8F0',
-                backgroundColor: '#F8FAFC',
-                color: '#475569',
-                fontSize: '0.76rem',
-                fontWeight: 600,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-              }}
-            >
-              <RefreshCw size={13} /> Refresh
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAddForm((prev) => !prev)}
-              style={{
-                padding: '7px 13px',
-                borderRadius: '10px',
-                border: 'none',
-                backgroundColor: '#0E7490',
-                color: '#FFFFFF',
-                fontSize: '0.78rem',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-              }}
-            >
-              <Plus size={14} /> {showAddForm ? 'Close Form' : 'Register Device'}
-            </button>
-          </div>
-        </div>
-
-        {/* Cloud Push Endpoints Quick Reference */}
+        {/* Card Header */}
         <div
           style={{
-            backgroundColor: '#F8FAFC',
-            border: '1px solid #E7ECF3',
-            borderRadius: '10px',
-            padding: '9px 12px',
-            fontSize: '0.73rem',
-            color: '#475569',
             display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '16px',
             flexWrap: 'wrap',
-            gap: '8px 18px',
+            padding: '12px 18px',
+            borderBottom: '1px solid #F1F5F9',
           }}
         >
-          <span>
-            <strong>ADMS Paths:</strong> <code>/iclock/cdata</code>, <code>/iclock/getrequest</code>, <code>/iclock/devicecmd</code>
-          </span>
-          <span>
-            <strong>Mode:</strong> Attendance punches only (never sends machine commands)
-          </span>
-          <span>
-            <strong>Serial Transfer:</strong> Only Platform Super Admin can release a serial number if a machine is moved or registered under the wrong company.
-          </span>
-        </div>
-
-        {notice && (
-          <div
-            style={{
-              padding: '9px 12px',
-              borderRadius: '10px',
-              fontSize: '0.78rem',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '7px',
-              backgroundColor: notice.type === 'success' ? '#DCFCE7' : '#FEE2E2',
-              color: notice.type === 'success' ? '#15803D' : '#B91C1C',
-              border: `1px solid ${notice.type === 'success' ? '#BBF7D0' : '#FECACA'}`,
-            }}
-          >
-            {notice.type === 'success' ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
-            <span>{notice.text}</span>
-          </div>
-        )}
-
-        {/* Register Device Form */}
-        {showAddForm && (
-          <form
-            onSubmit={handleRegister}
-            style={{
-              backgroundColor: '#ECFEFF',
-              border: '1px solid #A5F3FC',
-              borderRadius: '12px',
-              padding: '12px 14px',
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
-              gap: '10px',
-              alignItems: 'end',
-            }}
-          >
-            <div>
-              <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#0F172A', marginBottom: '4px' }}>
-                Device Serial Number *
-              </label>
-              <input
-                type="text"
-                required
-                value={serialNumber}
-                onChange={(e) => setSerialNumber(e.target.value)}
-                placeholder="e.g. CEXX241200123"
-                style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', backgroundColor: '#FFFFFF' }}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#0F172A', marginBottom: '4px' }}>
-                Device Name *
-              </label>
-              <input
-                type="text"
-                required
-                value={deviceName}
-                onChange={(e) => setDeviceName(e.target.value)}
-                placeholder="e.g. Main Gate AiFace Uranus"
-                style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', backgroundColor: '#FFFFFF' }}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#0F172A', marginBottom: '4px' }}>
-                Model
-              </label>
-              <input
-                type="text"
-                value={deviceModel}
-                onChange={(e) => setDeviceModel(e.target.value)}
-                placeholder="eSSL AiFace Uranus"
-                style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', backgroundColor: '#FFFFFF' }}
-              />
-            </div>
-
-            <div style={{ gridColumn: '1 / -1' }}>
-              <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#0F172A', marginBottom: '4px' }}>
-                Allowed Office IPs (Optional)
-              </label>
-              <input
-                type="text"
-                value={allowedIpsInput}
-                onChange={(e) => setAllowedIpsInput(e.target.value)}
-                placeholder="Leave empty for dynamic ISP IP, or enter static IP e.g. 49.205.10.20, 49.205.10.0/24"
-                style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', backgroundColor: '#FFFFFF' }}
-              />
-              <div style={{ fontSize: '0.71rem', color: '#475569', marginTop: '4px' }}>
-                <strong>Note:</strong> Leave this empty if your office internet does not have a static IP, or the machine will be blocked when the IP changes.
-              </div>
-            </div>
-
-            <div>
-              <button
-                type="submit"
-                disabled={submitting}
-                style={{
-                  width: '100%',
-                  padding: '8px 14px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  backgroundColor: '#0E7490',
-                  color: '#FFFFFF',
-                  fontSize: '0.8rem',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                {submitting ? 'Registering…' : 'Save Device'}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* Devices List */}
-        {loading ? (
-          <div style={{ padding: '16px', textAlign: 'center', color: '#64748B', fontSize: '0.8rem' }}>
-            Loading registered ADMS devices…
-          </div>
-        ) : devices.length === 0 ? (
-          <div style={{ padding: '20px', textAlign: 'center', color: '#64748B', fontSize: '0.8rem', border: '1px dashed #CBD5E1', borderRadius: '10px' }}>
-            No ADMS devices registered yet. Click <strong>Register Device</strong> and enter the terminal&apos;s Serial Number.
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {devices.map((dev) => {
-              const isEditing = editingId === dev.id;
-              return (
-                <div
-                  key={dev.id}
+          <div style={{ minWidth: 0, flex: '1 1 320px' }}>
+            <div style={{ fontSize: '0.94rem', fontWeight: 700, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Cpu size={17} style={{ color: '#0E7490', flexShrink: 0 }} />
+              <span>Registered ADMS Biometric Devices</span>
+              {!loading && (
+                <span
                   style={{
-                    border: '1px solid #E2E8F0',
-                    borderRadius: '12px',
-                    padding: '12px 14px',
-                    backgroundColor: '#FFFFFF',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '8px',
+                    fontSize: '0.72rem',
+                    fontWeight: 700,
+                    padding: '2px 8px',
+                    borderRadius: '9999px',
+                    backgroundColor: '#F1F5F9',
+                    color: '#475569',
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: '0.86rem', color: '#0F172A' }}>{dev.deviceName}</strong>
-                      <code style={{ padding: '2px 7px', borderRadius: '6px', backgroundColor: '#F1F5F9', color: '#0E7490', fontSize: '0.75rem', fontWeight: 700 }}>
-                        SN: {dev.serialNumber}
-                      </code>
-                      <span style={{ fontSize: '0.74rem', color: '#64748B' }}>{dev.deviceModel}</span>
-                      <span
-                        style={{
-                          padding: '2px 8px',
-                          borderRadius: '9999px',
-                          fontSize: '0.7rem',
-                          fontWeight: 700,
-                          backgroundColor: dev.isEnabled ? '#DCFCE7' : '#FEE2E2',
-                          color: dev.isEnabled ? '#15803D' : '#B91C1C',
-                        }}
-                      >
-                        {dev.isEnabled ? 'Enabled' : 'Disabled'}
-                      </span>
-                    </div>
+                  {devices.length}
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: '0.77rem', color: '#64748B', marginTop: '3px', lineHeight: 1.4 }}>
+              Direct Cloud Server Push for eSSL AiFace Uranus &amp; ZKTeco terminals. Accepts attendance punches only (templates &amp; photos discarded).
+            </div>
+          </div>
 
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        disabled={busyDeviceId === dev.id}
-                        onClick={() => handleToggleEnabled(dev)}
-                        style={{
-                          padding: '5px 10px',
-                          borderRadius: '8px',
-                          border: '1px solid #CBD5E1',
-                          backgroundColor: '#FFFFFF',
-                          color: '#334155',
-                          fontSize: '0.74rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {dev.isEnabled ? 'Disable' : 'Enable'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isEditing) {
-                            setEditingId(null);
-                          } else {
-                            setEditingId(dev.id);
-                            setEditName(dev.deviceName);
-                            setEditModel(dev.deviceModel);
-                            setEditIps((dev.allowedIps || []).join(', '));
-                          }
-                        }}
-                        style={{
-                          padding: '5px 9px',
-                          borderRadius: '8px',
-                          border: '1px solid #CBD5E1',
-                          backgroundColor: '#FFFFFF',
-                          color: '#0E7490',
-                          fontSize: '0.74rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                        }}
-                      >
-                        {isEditing ? <X size={12} /> : <Edit3 size={12} />} {isEditing ? 'Cancel' : 'Edit'}
-                      </button>
-                    </div>
+          <button
+            type="button"
+            onClick={() => setShowAddForm((prev) => !prev)}
+            style={{
+              height: '36px',
+              padding: '0 16px',
+              borderRadius: '10px',
+              border: showAddForm ? '1px solid #CBD5E1' : 'none',
+              backgroundColor: showAddForm ? '#FFFFFF' : '#0E7490',
+              color: showAddForm ? '#334155' : '#FFFFFF',
+              fontSize: '0.8rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            {showAddForm ? <X size={14} /> : <Plus size={15} />}
+            <span>{showAddForm ? 'Close Form' : 'Register Device'}</span>
+          </button>
+        </div>
+
+        {/* Card Body */}
+        <div style={{ padding: '13px 18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {notice && (
+            <div
+              style={{
+                padding: '10px 14px',
+                borderRadius: '10px',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                backgroundColor: notice.type === 'success' ? '#DCFCE7' : '#FEE2E2',
+                color: notice.type === 'success' ? '#15803D' : '#B91C1C',
+                border: `1px solid ${notice.type === 'success' ? '#BBF7D0' : '#FECACA'}`,
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                {notice.type === 'success' ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+                <span>{notice.text}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                aria-label="Dismiss"
+                style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: '2px', display: 'inline-flex' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
+          {/* Register Device Form */}
+          {showAddForm && (
+            <form
+              onSubmit={handleRegister}
+              style={{
+                backgroundColor: '#F0FDFA',
+                border: '1px solid #99F6E4',
+                borderRadius: '14px',
+                padding: '16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '14px',
+              }}
+            >
+              <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0F172A' }}>
+                Register New ADMS Terminal
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                  gap: '12px',
+                }}
+              >
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', marginBottom: '5px' }}>
+                    Device Serial Number *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={serialNumber}
+                    onChange={(e) => setSerialNumber(e.target.value)}
+                    placeholder="e.g. UDP3263000256"
+                    style={{ width: '100%', height: '38px', padding: '0 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.82rem', backgroundColor: '#FFFFFF' }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', marginBottom: '5px' }}>
+                    Device Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={deviceName}
+                    onChange={(e) => setDeviceName(e.target.value)}
+                    placeholder="e.g. Main Gate AiFace Uranus"
+                    style={{ width: '100%', height: '38px', padding: '0 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.82rem', backgroundColor: '#FFFFFF' }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', marginBottom: '5px' }}>
+                    Model
+                  </label>
+                  <input
+                    type="text"
+                    value={deviceModel}
+                    onChange={(e) => setDeviceModel(e.target.value)}
+                    placeholder="eSSL AiFace Uranus"
+                    style={{ width: '100%', height: '38px', padding: '0 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.82rem', backgroundColor: '#FFFFFF' }}
+                  />
+                </div>
+
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', marginBottom: '5px' }}>
+                    Allowed Office IPs (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={allowedIpsInput}
+                    onChange={(e) => setAllowedIpsInput(e.target.value)}
+                    placeholder="Leave empty for dynamic ISP IP, or enter static IP e.g. 49.205.10.20, 49.205.10.0/24"
+                    style={{ width: '100%', height: '38px', padding: '0 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.82rem', backgroundColor: '#FFFFFF' }}
+                  />
+                  <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '5px' }}>
+                    <strong>Note:</strong> Leave this empty if your office internet does not have a static IP, or the machine will be blocked when the IP changes.
                   </div>
+                </div>
+              </div>
 
-                  {isEditing && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '4px' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowAddForm(false)}
+                  style={{
+                    height: '36px',
+                    padding: '0 14px',
+                    borderRadius: '10px',
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    color: '#475569',
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  style={{
+                    height: '36px',
+                    padding: '0 18px',
+                    borderRadius: '10px',
+                    border: 'none',
+                    backgroundColor: '#0E7490',
+                    color: '#FFFFFF',
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {submitting ? 'Registering…' : 'Save Device'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Devices List */}
+          {loading ? (
+            <div style={{ padding: '24px', textAlign: 'center', color: '#64748B', fontSize: '0.82rem' }}>
+              Loading registered ADMS devices…
+            </div>
+          ) : devices.length === 0 ? (
+            <div
+              style={{
+                padding: '28px 20px',
+                textAlign: 'center',
+                color: '#64748B',
+                fontSize: '0.82rem',
+                border: '1px dashed #CBD5E1',
+                borderRadius: '12px',
+                backgroundColor: '#F8FAFC',
+              }}
+            >
+              No ADMS devices registered yet. Click <strong>Register Device</strong> and enter the terminal&apos;s Serial Number.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {devices.map((dev) => {
+                const isEditing = editingId === dev.id;
+                return (
+                  <div
+                    key={dev.id}
+                    style={{
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '12px',
+                      padding: '13px 16px',
+                      backgroundColor: '#FAFCFF',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                    }}
+                  >
+                    {/* Device Header Row */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: '0.94rem', color: '#0F172A', letterSpacing: '-0.01em' }}>
+                            {dev.deviceName}
+                          </strong>
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              padding: '3px 9px',
+                              borderRadius: '9999px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              backgroundColor: dev.isEnabled ? '#DCFCE7' : '#FEE2E2',
+                              color: dev.isEnabled ? '#15803D' : '#B91C1C',
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: '6px',
+                                height: '6px',
+                                borderRadius: '50%',
+                                backgroundColor: dev.isEnabled ? '#22C55E' : '#EF4444',
+                              }}
+                            />
+                            {dev.isEnabled ? 'Enabled' : 'Disabled'}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '0.76rem', color: '#64748B' }}>
+                          <code
+                            style={{
+                              padding: '2px 8px',
+                              borderRadius: '6px',
+                              backgroundColor: '#ECFEFF',
+                              border: '1px solid #CFFAFE',
+                              color: '#0E7490',
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
+                            }}
+                          >
+                            SN: {dev.serialNumber}
+                          </code>
+                          <span>·</span>
+                          <span style={{ fontWeight: 500, color: '#475569' }}>{dev.deviceModel}</span>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          disabled={busyDeviceId === dev.id}
+                          onClick={() => handleToggleEnabled(dev)}
+                          style={{
+                            height: '32px',
+                            padding: '0 12px',
+                            borderRadius: '8px',
+                            border: '1px solid #CBD5E1',
+                            backgroundColor: '#FFFFFF',
+                            color: '#334155',
+                            fontSize: '0.76rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {dev.isEnabled ? 'Disable' : 'Enable'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isEditing) {
+                              setEditingId(null);
+                            } else {
+                              setEditingId(dev.id);
+                              setEditName(dev.deviceName);
+                              setEditModel(dev.deviceModel);
+                              setEditIps((dev.allowedIps || []).join(', '));
+                            }
+                          }}
+                          style={{
+                            height: '32px',
+                            padding: '0 12px',
+                            borderRadius: '8px',
+                            border: isEditing ? '1px solid #CBD5E1' : '1px solid #A5F3FC',
+                            backgroundColor: isEditing ? '#FFFFFF' : '#ECFEFF',
+                            color: isEditing ? '#475569' : '#0E7490',
+                            fontSize: '0.76rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                          }}
+                        >
+                          {isEditing ? <X size={13} /> : <Edit3 size={13} />}
+                          <span>{isEditing ? 'Cancel' : 'Edit'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Structured 4-Column Telemetry Grid */}
                     <div
                       style={{
                         display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-                        gap: '8px',
-                        padding: '10px',
-                        borderRadius: '10px',
-                        backgroundColor: '#F8FAFC',
-                        border: '1px solid #E2E8F0',
-                        alignItems: 'end',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                        gap: '12px 16px',
+                        paddingTop: '12px',
+                        borderTop: '1px solid #E7ECF3',
                       }}
                     >
                       <div>
-                        <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, marginBottom: '3px' }}>Device Name</label>
-                        <input
-                          type="text"
-                          value={editName}
-                          onChange={(e) => setEditName(e.target.value)}
-                          style={{ width: '100%', padding: '6px 8px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem' }}
-                        />
-                      </div>
-                      <div>
-                        <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, marginBottom: '3px' }}>Model</label>
-                        <input
-                          type="text"
-                          value={editModel}
-                          onChange={(e) => setEditModel(e.target.value)}
-                          style={{ width: '100%', padding: '6px 8px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem' }}
-                        />
-                      </div>
-                      <div style={{ gridColumn: '1 / -1' }}>
-                        <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, marginBottom: '3px' }}>Allowed Office IPs (Optional, comma-separated)</label>
-                        <input
-                          type="text"
-                          value={editIps}
-                          onChange={(e) => setEditIps(e.target.value)}
-                          placeholder="Leave empty for dynamic ISP IP"
-                          style={{ width: '100%', padding: '6px 8px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem' }}
-                        />
-                        <div style={{ fontSize: '0.7rem', color: '#475569', marginTop: '3px' }}>
-                          <strong>Note:</strong> Leave this empty if your office internet does not have a static IP, or the machine will be blocked when the IP changes.
+                        <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <Clock size={11} /> Last Contact
+                        </div>
+                        <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0F172A', marginTop: '3px', fontVariantNumeric: 'tabular-nums' }}>
+                          {fmtIst(dev.lastContactAt)}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        disabled={busyDeviceId === dev.id}
-                        onClick={() => handleSaveEdit(dev)}
+                      <div>
+                        <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                          Last Punch
+                        </div>
+                        <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0F172A', marginTop: '3px', fontVariantNumeric: 'tabular-nums' }}>
+                          {fmtIst(dev.lastPunchAt)}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                          Last IP Address
+                        </div>
+                        <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0F172A', marginTop: '3px', fontFamily: 'monospace' }}>
+                          {dev.lastIp || '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                          Office IP Allowlist
+                        </div>
+                        <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155', marginTop: '3px', wordBreak: 'break-word' }}>
+                          {dev.allowedIps?.length ? dev.allowedIps.join(', ') : 'Any IP (Dynamic)'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Inline Edit Panel */}
+                    {isEditing && (
+                      <div
                         style={{
-                          padding: '7px 12px',
-                          borderRadius: '8px',
-                          border: 'none',
-                          backgroundColor: '#0E7490',
-                          color: '#FFFFFF',
-                          fontSize: '0.78rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          display: 'inline-flex',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '12px',
+                          padding: '14px',
+                          borderRadius: '12px',
+                          backgroundColor: '#FFFFFF',
+                          border: '1px solid #CBD5E1',
+                        }}
+                      >
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Device Name</label>
+                            <input
+                              type="text"
+                              value={editName}
+                              onChange={(e) => setEditName(e.target.value)}
+                              style={{ width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Model</label>
+                            <input
+                              type="text"
+                              value={editModel}
+                              onChange={(e) => setEditModel(e.target.value)}
+                              style={{ width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}
+                            />
+                          </div>
+                          <div style={{ gridColumn: '1 / -1' }}>
+                            <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Allowed Office IPs (Optional, comma-separated)</label>
+                            <input
+                              type="text"
+                              value={editIps}
+                              onChange={(e) => setEditIps(e.target.value)}
+                              placeholder="Leave empty for dynamic ISP IP"
+                              style={{ width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}
+                            />
+                            <div style={{ fontSize: '0.71rem', color: '#64748B', marginTop: '4px' }}>
+                              <strong>Note:</strong> Leave this empty if your office internet does not have a static IP, or the machine will be blocked when the IP changes.
+                            </div>
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            style={{
+                              height: '34px',
+                              padding: '0 12px',
+                              borderRadius: '8px',
+                              border: '1px solid #CBD5E1',
+                              backgroundColor: '#FFFFFF',
+                              color: '#475569',
+                              fontSize: '0.78rem',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyDeviceId === dev.id}
+                            onClick={() => handleSaveEdit(dev)}
+                            style={{
+                              height: '34px',
+                              padding: '0 14px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              backgroundColor: '#0E7490',
+                              color: '#FFFFFF',
+                              fontSize: '0.78rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                            }}
+                          >
+                            <Save size={13} /> Save Changes
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {dev.clockWarningMessage && (
+                      <div
+                        style={{
+                          backgroundColor: '#FFFBEB',
+                          border: '1px solid #FDE68A',
+                          color: '#92400E',
+                          borderRadius: '10px',
+                          padding: '9px 12px',
+                          fontSize: '0.76rem',
+                          display: 'flex',
+                          justifyContent: 'space-between',
                           alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '5px',
+                          gap: '10px',
+                          flexWrap: 'wrap',
                         }}
                       >
-                        <Save size={13} /> Save
-                      </button>
-                    </div>
-                  )}
+                        <span>
+                          <strong>Check Machine Clock ({fmtIst(dev.clockWarningAt)}):</strong> {dev.clockWarningMessage}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleClearWarnings(dev)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '7px',
+                            border: '1px solid #D97706',
+                            backgroundColor: '#FFFFFF',
+                            color: '#B45309',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Dismiss Warning
+                        </button>
+                      </div>
+                    )}
 
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 18px', fontSize: '0.74rem', color: '#475569' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                      <Clock size={12} /> Last Contact: <strong>{fmtIst(dev.lastContactAt)}</strong>
-                    </span>
-                    <span>
-                      Last Punch: <strong>{fmtIst(dev.lastPunchAt)}</strong>
-                    </span>
-                    <span>
-                      Last IP: <strong>{dev.lastIp || '—'}</strong>
-                    </span>
-                    <span>
-                      Office IP Allowlist:{' '}
-                      <strong>{dev.allowedIps?.length ? dev.allowedIps.join(', ') : 'Any IP'}</strong>
-                    </span>
+                    {dev.lastError && (
+                      <div
+                        style={{
+                          backgroundColor: '#FEF2F2',
+                          border: '1px solid #FECACA',
+                          color: '#991B1B',
+                          borderRadius: '10px',
+                          padding: '9px 12px',
+                          fontSize: '0.76rem',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '10px',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span>
+                          <strong>Last Error ({fmtIst(dev.lastErrorAt)}):</strong> {dev.lastError}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleClearWarnings(dev)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '7px',
+                            border: '1px solid #EF4444',
+                            backgroundColor: '#FFFFFF',
+                            color: '#DC2626',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
                   </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
-                  {dev.clockWarningMessage && (
-                    <div
-                      style={{
-                        backgroundColor: '#FFFBEB',
-                        border: '1px solid #FDE68A',
-                        color: '#92400E',
-                        borderRadius: '8px',
-                        padding: '8px 10px',
-                        fontSize: '0.75rem',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: '8px',
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <span>
-                        <strong>Check Machine Clock ({fmtIst(dev.clockWarningAt)}):</strong> {dev.clockWarningMessage}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleClearWarnings(dev)}
-                        style={{
-                          padding: '3px 8px',
-                          borderRadius: '6px',
-                          border: '1px solid #D97706',
-                          backgroundColor: '#FFFFFF',
-                          color: '#B45309',
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Dismiss Warning
-                      </button>
-                    </div>
-                  )}
-
-                  {dev.lastError && (
-                    <div
-                      style={{
-                        backgroundColor: '#FEF2F2',
-                        border: '1px solid #FECACA',
-                        color: '#991B1B',
-                        borderRadius: '8px',
-                        padding: '8px 10px',
-                        fontSize: '0.75rem',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: '8px',
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <span>
-                        <strong>Last Error ({fmtIst(dev.lastErrorAt)}):</strong> {dev.lastError}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleClearWarnings(dev)}
-                        style={{
-                          padding: '3px 8px',
-                          borderRadius: '6px',
-                          border: '1px solid #EF4444',
-                          backgroundColor: '#FFFFFF',
-                          color: '#DC2626',
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Clear
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+        {/* Subtle Protocol & Transfer Footer Strip */}
+        <div
+          style={{
+            backgroundColor: '#F8FAFC',
+            borderTop: '1px solid #E7ECF3',
+            padding: '10px 20px',
+            fontSize: '0.73rem',
+            color: '#64748B',
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '8px',
+            lineHeight: 1.45,
+          }}
+        >
+          <Info size={14} style={{ color: '#0E7490', flexShrink: 0, marginTop: '2px' }} />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 16px' }}>
+            <span>
+              <strong style={{ color: '#334155' }}>ADMS Paths:</strong> <code>/iclock/cdata</code>, <code>/iclock/getrequest</code>, <code>/iclock/devicecmd</code>
+            </span>
+            <span>
+              <strong style={{ color: '#334155' }}>Mode:</strong> Read-only attendance push (no commands sent)
+            </span>
+            <span>
+              <strong style={{ color: '#334155' }}>Serial Transfer:</strong> Platform Super Admin only
+            </span>
           </div>
-        )}
+        </div>
       </div>
 
       {/* Damaged ATTLOG Lines (HR Visibility) */}
@@ -713,32 +860,32 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
           style={{
             backgroundColor: '#FFFFFF',
             border: '1px solid #FDE68A',
-            borderRadius: '12px',
-            padding: '12px 14px',
+            borderRadius: '14px',
+            padding: '14px 18px',
           }}
         >
-          <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#92400E', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <AlertTriangle size={14} /> Recent Damaged Punch Lines Skipped ({parseErrors.length})
+          <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#92400E', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <AlertTriangle size={15} /> Recent Damaged Punch Lines Skipped ({parseErrors.length})
           </div>
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
+          <div style={{ overflowX: 'auto', border: '1px solid #FEF3C7', borderRadius: '10px' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
               <thead>
                 <tr style={{ backgroundColor: '#FFFBEB', textAlign: 'left', color: '#78350F' }}>
-                  <th style={{ padding: '6px 8px' }}>Time (IST)</th>
-                  <th style={{ padding: '6px 8px' }}>Device SN</th>
-                  <th style={{ padding: '6px 8px' }}>Line #</th>
-                  <th style={{ padding: '6px 8px' }}>Reason</th>
-                  <th style={{ padding: '6px 8px' }}>Line Preview</th>
+                  <th style={{ padding: '8px 12px' }}>Time (IST)</th>
+                  <th style={{ padding: '8px 12px' }}>Device SN</th>
+                  <th style={{ padding: '8px 12px' }}>Line #</th>
+                  <th style={{ padding: '8px 12px' }}>Reason</th>
+                  <th style={{ padding: '8px 12px' }}>Line Preview</th>
                 </tr>
               </thead>
               <tbody>
                 {parseErrors.slice(0, 15).map((pe) => (
                   <tr key={pe.id} style={{ borderTop: '1px solid #FEF3C7' }}>
-                    <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{fmtIst(pe.receivedAt)}</td>
-                    <td style={{ padding: '6px 8px' }}><code>{pe.serialNumber}</code></td>
-                    <td style={{ padding: '6px 8px' }}>{pe.lineNumber}</td>
-                    <td style={{ padding: '6px 8px', color: '#B45309' }}>{pe.errorReason}</td>
-                    <td style={{ padding: '6px 8px', color: '#64748B' }}><code>{pe.lineSnippet}</code></td>
+                    <td style={{ padding: '8px 12px', whiteSpace: 'nowrap' }}>{fmtIst(pe.receivedAt)}</td>
+                    <td style={{ padding: '8px 12px' }}><code>{pe.serialNumber}</code></td>
+                    <td style={{ padding: '8px 12px' }}>{pe.lineNumber}</td>
+                    <td style={{ padding: '8px 12px', color: '#B45309' }}>{pe.errorReason}</td>
+                    <td style={{ padding: '8px 12px', color: '#64748B' }}><code>{pe.lineSnippet}</code></td>
                   </tr>
                 ))}
               </tbody>
@@ -753,16 +900,16 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
           style={{
             backgroundColor: '#FFFFFF',
             border: '1px solid #FECACA',
-            borderRadius: '12px',
-            padding: '12px 14px',
+            borderRadius: '14px',
+            padding: '14px 18px',
           }}
         >
-          <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#991B1B', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <ShieldAlert size={14} /> Blocked Device Connection Alerts ({securityAlerts.length})
+          <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#991B1B', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <ShieldAlert size={15} /> Blocked Device Connection Alerts ({securityAlerts.length})
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.75rem', color: '#7F1D1D' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.76rem', color: '#7F1D1D' }}>
             {securityAlerts.slice(0, 10).map((a) => (
-              <div key={a.id} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', padding: '5px 8px', backgroundColor: '#FEF2F2', borderRadius: '6px' }}>
+              <div key={a.id} style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap', padding: '7px 10px', backgroundColor: '#FEF2F2', borderRadius: '8px' }}>
                 <span>
                   <strong>{a.alertType}</strong> · SN: <code>{a.serialNumber}</code> · IP: <code>{a.sourceIp}</code> ({a.hitCount}x)
                 </span>

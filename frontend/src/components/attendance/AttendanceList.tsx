@@ -1087,11 +1087,13 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
               backgroundColor: '#FFFFFF',
               borderRadius: '20px',
               width: '100%',
-              maxWidth: '940px',
+              maxWidth: '1040px',
               maxHeight: '90vh',
-              overflowY: 'auto',
+              overflow: 'hidden',
               boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.25)',
               border: '1px solid #E2E8F0',
+              display: 'flex',
+              flexDirection: 'column',
             }}
           >
             <div
@@ -1101,15 +1103,32 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                 alignItems: 'center',
                 padding: '18px 24px',
                 borderBottom: '1px solid #E7ECF3',
+                backgroundColor: '#FFFFFF',
+                flexShrink: 0,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <Fingerprint size={20} style={{ color: '#0E7490' }} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <div
+                  style={{
+                    width: '38px',
+                    height: '38px',
+                    borderRadius: '11px',
+                    backgroundColor: '#ECFEFF',
+                    border: '1px solid #A5F3FC',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#0E7490',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Fingerprint size={19} />
+                </div>
                 <div>
-                  <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#0F172A' }}>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#0F172A', lineHeight: 1.25 }}>
                     ADMS Biometric Devices &amp; HR Review
                   </h3>
-                  <div style={{ fontSize: '0.76rem', color: '#64748B' }}>
+                  <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '2px' }}>
                     Manage registered ADMS machines, employee biometric codes, allowed punch sources, HR reviews, and protected punches
                   </div>
                 </div>
@@ -1119,22 +1138,23 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                 onClick={() => setShowBiometricSyncModal(false)}
                 aria-label="Close"
                 style={{
-                  background: '#FFFFFF',
+                  background: '#F8FAFC',
                   border: '1px solid #E2E8F0',
                   color: '#64748B',
                   cursor: 'pointer',
-                  width: '32px',
-                  height: '32px',
-                  borderRadius: '8px',
+                  width: '34px',
+                  height: '34px',
+                  borderRadius: '10px',
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
+                  flexShrink: 0,
                 }}
               >
                 <X size={16} />
               </button>
             </div>
-            <div style={{ padding: '20px 24px 24px' }}>
+            <div style={{ padding: '20px 24px 24px', overflowY: 'auto', flex: 1, minHeight: 0, backgroundColor: '#F7F9FC' }}>
               <BiometricSyncPanel />
             </div>
           </div>

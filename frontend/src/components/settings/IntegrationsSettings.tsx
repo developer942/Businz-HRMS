@@ -2467,9 +2467,9 @@ export const IntegrationsSettings: React.FC = () => {
             backgroundColor: '#FFFFFF',
             borderRadius: '20px',
             width: '100%',
-            maxWidth: activeModalIntegration.id === 'biometrics' && isBiometricAdmsEnabled ? '920px' : '680px',
+            maxWidth: activeModalIntegration.id === 'biometrics' && isBiometricAdmsEnabled ? '1040px' : '680px',
             maxHeight: '90vh',
-            overflowY: 'auto',
+            overflow: 'hidden',
             boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.25)',
             border: '1px solid #E2E8F0',
             display: 'flex',
@@ -2481,17 +2481,19 @@ export const IntegrationsSettings: React.FC = () => {
               justifyContent: 'space-between',
               alignItems: 'center',
               padding: '18px 24px',
-              borderBottom: '1px solid #E7ECF3'
+              borderBottom: '1px solid #E7ECF3',
+              backgroundColor: '#FFFFFF',
+              flexShrink: 0
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
                 <div className={`intg-icon-box ${activeModalIntegration.status === 'connected' ? 'is-connected' : ''}`}>
                   {React.createElement(activeModalIntegration.icon, { size: 19, strokeWidth: 1.9 })}
                 </div>
                 <div style={{ minWidth: 0 }}>
-                  <h3 style={{ fontSize: '1.02rem', fontWeight: 700, color: '#1E293B', margin: 0 }}>
+                  <h3 style={{ fontSize: '1.05rem', fontWeight: 700, color: '#0F172A', margin: 0, lineHeight: 1.25 }}>
                     Configure {activeModalIntegration.name}
                   </h3>
-                  <span style={{ fontSize: '0.76rem', color: '#64748B', fontWeight: 500 }}>
+                  <span style={{ fontSize: '0.78rem', color: '#64748B', fontWeight: 500, display: 'block', marginTop: '2px' }}>
                     {activeModalIntegration.tagline}
                   </span>
                 </div>
@@ -2502,13 +2504,13 @@ export const IntegrationsSettings: React.FC = () => {
                 onClick={() => setActiveModalIntegration(null)}
                 aria-label="Close"
                 style={{
-                  background: '#FFFFFF',
+                  background: '#F8FAFC',
                   border: '1px solid #E2E8F0',
                   color: '#64748B',
                   cursor: 'pointer',
-                  width: '32px',
-                  height: '32px',
-                  borderRadius: '8px',
+                  width: '34px',
+                  height: '34px',
+                  borderRadius: '10px',
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -2520,19 +2522,27 @@ export const IntegrationsSettings: React.FC = () => {
             </div>
 
             {activeModalIntegration.id === 'biometrics' && isBiometricAdmsEnabled && (
-              <div style={{ display: 'flex', gap: '8px', padding: '12px 24px 0', borderBottom: '1px solid #E7ECF3', backgroundColor: '#F8FAFC' }}>
+              <div style={{
+                display: 'flex',
+                gap: '4px',
+                padding: '0 24px',
+                borderBottom: '1px solid #E7ECF3',
+                backgroundColor: '#FFFFFF',
+                flexShrink: 0
+              }}>
                 <button
                   type="button"
                   onClick={() => setBiometricModalTab('adms')}
                   style={{
-                    padding: '9px 14px',
+                    padding: '12px 16px',
                     border: 'none',
                     borderBottom: biometricModalTab === 'adms' ? '2.5px solid #0E7490' : '2.5px solid transparent',
                     background: 'transparent',
                     color: biometricModalTab === 'adms' ? '#0E7490' : '#64748B',
                     fontSize: '0.84rem',
                     fontWeight: 700,
-                    cursor: 'pointer'
+                    cursor: 'pointer',
+                    marginBottom: '-1px'
                   }}
                 >
                   ADMS Device
@@ -2541,14 +2551,15 @@ export const IntegrationsSettings: React.FC = () => {
                   type="button"
                   onClick={() => setBiometricModalTab('device_ip')}
                   style={{
-                    padding: '9px 14px',
+                    padding: '12px 16px',
                     border: 'none',
                     borderBottom: biometricModalTab === 'device_ip' ? '2.5px solid #0E7490' : '2.5px solid transparent',
                     background: 'transparent',
                     color: biometricModalTab === 'device_ip' ? '#0E7490' : '#64748B',
                     fontSize: '0.84rem',
                     fontWeight: 700,
-                    cursor: 'pointer'
+                    cursor: 'pointer',
+                    marginBottom: '-1px'
                   }}
                 >
                   Device IP (Direct LAN / Port)
@@ -2557,7 +2568,7 @@ export const IntegrationsSettings: React.FC = () => {
             )}
 
             {activeModalIntegration.id === 'biometrics' && isBiometricAdmsEnabled && biometricModalTab === 'adms' ? (
-              <div style={{ padding: '20px 24px 24px' }}>
+              <div style={{ padding: '14px 20px 18px', overflowY: 'auto', flex: 1, minHeight: 0, backgroundColor: '#F7F9FC' }}>
                 <BiometricSyncPanel mode="adms" />
               </div>
             ) : (
@@ -2565,7 +2576,7 @@ export const IntegrationsSettings: React.FC = () => {
             <form 
               onSubmit={handleSaveModalConfig} 
               autoComplete="off"
-              style={{ padding: '20px 24px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}
+              style={{ padding: '20px 24px 24px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto', flex: 1, minHeight: 0 }}
             >
               {/* Hidden decoy fields to intercept browser credential autofill */}
               <input type="text" name="decoy_username_prevent_autofill" style={{ display: 'none' }} tabIndex={-1} aria-hidden="true" autoComplete="off" />

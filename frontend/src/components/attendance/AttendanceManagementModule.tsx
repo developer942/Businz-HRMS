@@ -1025,22 +1025,16 @@ export const AttendanceManagementModule: React.FC = () => {
                                       title={
                                         rec.checkInSource || rec.checkOutSource
                                           ? `In: ${rec.checkInSource || 'Mobile'}${rec.checkOutSource ? ` · Out: ${rec.checkOutSource}${rec.checkOutProvisional ? ' (Provisional)' : ''}` : ''}`
-                                          : undefined
+                                          : `Punch Source: ${rec.punchSource}`
                                       }
                                       style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '5px',
+                                        paddingLeft: '4px',
                                         fontSize: '10.5px',
-                                        fontWeight: 700,
-                                        padding: '2px 7px',
-                                        borderRadius: '9999px',
+                                        fontWeight: 600,
                                         whiteSpace: 'nowrap',
-                                        backgroundColor:
-                                          rec.punchSource === 'Biometric'
-                                            ? '#ECFEFF'
-                                            : rec.punchSource === 'Mobile + Biometric'
-                                              ? '#EFF6FF'
-                                              : rec.punchSource === 'Manual'
-                                                ? '#FEF3C7'
-                                                : '#F1F5F9',
                                         color:
                                           rec.punchSource === 'Biometric'
                                             ? '#0E7490'
@@ -1048,10 +1042,26 @@ export const AttendanceManagementModule: React.FC = () => {
                                               ? '#1D4ED8'
                                               : rec.punchSource === 'Manual'
                                                 ? '#B45309'
-                                                : '#475569',
+                                                : '#64748B',
                                       }}
                                     >
-                                      {rec.punchSource}
+                                      <span
+                                        style={{
+                                          width: '5px',
+                                          height: '5px',
+                                          borderRadius: '50%',
+                                          flexShrink: 0,
+                                          backgroundColor:
+                                            rec.punchSource === 'Biometric'
+                                              ? '#0E7490'
+                                              : rec.punchSource === 'Mobile + Biometric'
+                                                ? '#2563EB'
+                                                : rec.punchSource === 'Manual'
+                                                  ? '#D97706'
+                                                  : '#94A3B8',
+                                        }}
+                                      />
+                                      <span>{rec.punchSource}</span>
                                     </span>
                                   )}
                                 </div>
