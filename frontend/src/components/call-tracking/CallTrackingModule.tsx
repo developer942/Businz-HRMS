@@ -1566,7 +1566,7 @@ export const CallTrackingModule: React.FC = () => {
               {/* PART C: Top Caller Ranking Settings */}
               <RankingSettingsPanel
                 onNotice={showNotice}
-                onSettingsChanged={(next) => setRankingSettings(next)}
+                onSettingsChanged={setRankingSettings}
               />
 
               {/* PART D: Call Recording Sync Settings & Storage Used */}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, RefreshCw, Trophy, Users } from 'lucide-react';
 import {
   callTrackingService,
@@ -20,22 +20,37 @@ export const RankingSettingsPanel: React.FC<RankingSettingsPanelProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
 
+  const onSettingsChangedRef = useRef(onSettingsChanged);
+  onSettingsChangedRef.current = onSettingsChanged;
+  const requestSeqRef = useRef(0);
+
   const loadSettings = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await callTrackingService.getRankingSettings();
+      if (seq !== requestSeqRef.current) return;
+      if (!res?.data) {
+        throw new Error('Unable to load Top Caller Ranking settings.');
+      }
       setSettings(res.data);
-      onSettingsChanged?.(res.data);
+      onSettingsChangedRef.current?.(res.data);
     } catch (err: any) {
+      if (seq !== requestSeqRef.current) return;
       setError(err?.message || 'Unable to load Top Caller Ranking settings.');
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [onSettingsChanged]);
+  }, []);
 
   useEffect(() => {
     void loadSettings();
+    return () => {
+      requestSeqRef.current += 1;
+    };
   }, [loadSettings]);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -50,7 +65,7 @@ export const RankingSettingsPanel: React.FC<RankingSettingsPanelProps> = ({
         employeeVisibility: settings.employeeVisibility,
       });
       setSettings(res.data);
-      onSettingsChanged?.(res.data);
+      onSettingsChangedRef.current?.(res.data);
       onNotice('success', 'Top Caller Ranking settings saved.');
     } catch (err: any) {
       onNotice('error', err?.message || 'Could not save Top Caller Ranking settings.');
@@ -73,12 +88,25 @@ export const RankingSettingsPanel: React.FC<RankingSettingsPanelProps> = ({
   if (error || !settings) {
     return (
       <div className="ct-card" data-testid="ct-ranking-settings-error">
+        <div className="ct-card-header" style={{ marginBottom: 10 }}>
+          <div>
+            <h3 className="ct-card-title">Top Caller Ranking Settings (CEO Only)</h3>
+            <p className="ct-card-subtitle">
+              Control leaderboard visibility, minimum connected call duration, and duplicate-number protection (OFF by default).
+            </p>
+          </div>
+        </div>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#DC2626', fontSize: '0.88rem' }}>
             <AlertTriangle size={18} />
             <span>{error || 'Unable to load Top Caller Ranking settings.'}</span>
           </div>
-          <button type="button" className="ct-btn ct-btn-sm" onClick={() => void loadSettings()}>
+          <button
+            type="button"
+            className="ct-btn ct-btn-sm"
+            onClick={() => void loadSettings()}
+            data-testid="ct-ranking-settings-retry-btn"
+          >
             <RefreshCw size={13} /> Retry
           </button>
         </div>

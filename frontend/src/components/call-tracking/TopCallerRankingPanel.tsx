@@ -39,6 +39,9 @@ export const TopCallerRankingPanel: React.FC<TopCallerRankingPanelProps> = ({
     setError(null);
     try {
       const res = await callTrackingService.getTopCallerRanking({ period, sortBy });
+      if (!res?.data) {
+        throw new Error('Unable to load Top Caller Ranking.');
+      }
       setData(res.data);
     } catch (err: any) {
       setError(err?.message || 'Unable to load Top Caller Ranking.');
