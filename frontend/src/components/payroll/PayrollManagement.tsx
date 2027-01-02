@@ -1983,6 +1983,7 @@ export const PayrollManagement: React.FC = () => {
                   <CompanyHeader
                     profile={documentProfile}
                     title={`Payslip for ${monthLabel}`}
+                    showAddressLabels={false}
                     rightMeta={[
                       { label: 'Status', value: selectedPayslip.status }
                     ]}

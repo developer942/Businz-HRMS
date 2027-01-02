@@ -116,9 +116,15 @@ export const CompanyHeader: React.FC<{
   title?: string;
   subtitle?: string;
   rightMeta?: DetailRow[];
-}> = ({ profile, title, subtitle, rightMeta = [] }) => {
-  const regAddr = formatAddressSpacing(profile.registeredAddress || profile.address);
+  showAddressLabels?: boolean;
+}> = ({ profile, title, subtitle, rightMeta = [], showAddressLabels = true }) => {
   const branchAddr = formatAddressSpacing(profile.branchAddress);
+  const rawFallbackAddr = !profile.registeredAddress && !showAddressLabels && branchAddr
+    ? ''
+    : (profile.registeredAddress || profile.address);
+  const regAddr = formatAddressSpacing(
+    showAddressLabels ? rawFallbackAddr : String(rawFallbackAddr || '').replace(/^\s*(?:Regd|Branch)\s*:\s*/i, '')
+  );
 
   return (
     <div className="company-doc-header-root" style={{ borderBottom: '2px solid #0E7490', paddingBottom: '12px', marginBottom: '12px' }}>
@@ -206,13 +212,15 @@ export const CompanyHeader: React.FC<{
 
         {regAddr && (
           <div style={headerLineStyle}>
-            <strong style={{ color: '#334155' }}>Regd:</strong> {regAddr}
+            {showAddressLabels && <strong style={{ color: '#334155' }}>Regd: </strong>}
+            {regAddr}
           </div>
         )}
 
         {branchAddr && (
           <div style={headerLineStyle}>
-            <strong style={{ color: '#334155' }}>Branch:</strong> {branchAddr}
+            {showAddressLabels && <strong style={{ color: '#334155' }}>Branch: </strong>}
+            {branchAddr}
           </div>
         )}
 

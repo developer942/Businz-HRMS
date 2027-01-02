@@ -1217,8 +1217,9 @@ async function resolveImageAsBase64(url?: string, selector?: string): Promise<st
  */
 export async function downloadPayslipAsWord(options: PayslipWordExportOptions): Promise<void> {
   const profile = options.companyProfile;
-  const regAddr = cleanAddressSpacing(profile.registeredAddress || profile.address);
   const branchAddr = cleanAddressSpacing(profile.branchAddress);
+  const rawRegAddr = !profile.registeredAddress && branchAddr ? '' : (profile.registeredAddress || profile.address);
+  const regAddr = cleanAddressSpacing(String(rawRegAddr || '').replace(/^\s*(?:Regd|Branch)\s*:\s*/i, ''));
 
   const [logoBase64, sigBase64, stampBase64] = await Promise.all([
     resolveImageAsBase64(profile.logoUrl, '.company-doc-header-logo'),
@@ -1349,8 +1350,8 @@ export async function downloadPayslipAsWord(options: PayslipWordExportOptions): 
           <div style="font-size: 11pt; font-weight: 800; color: #0F172A; margin-bottom: 2pt;">
             ${escapeHtml(profile.companyName)}
           </div>
-          ${regAddr ? `<div style="font-size: 8pt; color: #64748B; line-height: 1.4;"><strong style="color: #334155;">Regd:</strong> ${escapeHtml(regAddr)}</div>` : ''}
-          ${branchAddr ? `<div style="font-size: 8pt; color: #64748B; line-height: 1.4;"><strong style="color: #334155;">Branch:</strong> ${escapeHtml(branchAddr)}</div>` : ''}
+          ${regAddr ? `<div style="font-size: 8pt; color: #64748B; line-height: 1.4;">${escapeHtml(regAddr)}</div>` : ''}
+          ${branchAddr ? `<div style="font-size: 8pt; color: #64748B; line-height: 1.4;">${escapeHtml(branchAddr)}</div>` : ''}
           ${contactItems.length > 0 ? `
           <div style="font-size: 8pt; color: #64748B; line-height: 1.4; margin-top: 2pt;">
             ${contactItems.join('&nbsp;&nbsp;|&nbsp;&nbsp;')}

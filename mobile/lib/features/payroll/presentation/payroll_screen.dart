@@ -1232,11 +1232,11 @@ class _PayslipViewState extends State<_PayslipView> {
                 ),
                 if (regdAddress.isNotEmpty) ...[
                   const SizedBox(height: 6),
-                  Text('Regd: $regdAddress',
+                  Text(regdAddress,
                       style: Theme.of(context).textTheme.bodySmall),
                 ],
                 if (branchAddress.isNotEmpty)
-                  Text('Branch: $branchAddress',
+                  Text(branchAddress,
                       style: Theme.of(context).textTheme.bodySmall),
                 if (metaLine.isNotEmpty) ...[
                   const SizedBox(height: 4),
@@ -2056,51 +2056,23 @@ Future<Uint8List> buildOfficialPayslipPdfBytes(Map<String, dynamic> data) async 
               ),
               if (regdAddress.isNotEmpty) ...[
                 pw.SizedBox(height: 3),
-                pw.RichText(
-                  text: pw.TextSpan(
-                    children: [
-                      pw.TextSpan(
-                        text: 'Regd: ',
-                        style: pw.TextStyle(
-                          font: fonts.bold,
-                          fontSize: 8.2,
-                          color: colorSlate700,
-                        ),
-                      ),
-                      pw.TextSpan(
-                        text: safe(regdAddress),
-                        style: pw.TextStyle(
-                          font: fonts.base,
-                          fontSize: 8.2,
-                          color: colorSlate500,
-                        ),
-                      ),
-                    ],
+                pw.Text(
+                  safe(regdAddress),
+                  style: pw.TextStyle(
+                    font: fonts.base,
+                    fontSize: 8.2,
+                    color: colorSlate500,
                   ),
                 ),
               ],
               if (branchAddress.isNotEmpty) ...[
                 pw.SizedBox(height: 2),
-                pw.RichText(
-                  text: pw.TextSpan(
-                    children: [
-                      pw.TextSpan(
-                        text: 'Branch: ',
-                        style: pw.TextStyle(
-                          font: fonts.bold,
-                          fontSize: 8.2,
-                          color: colorSlate700,
-                        ),
-                      ),
-                      pw.TextSpan(
-                        text: safe(branchAddress),
-                        style: pw.TextStyle(
-                          font: fonts.base,
-                          fontSize: 8.2,
-                          color: colorSlate500,
-                        ),
-                      ),
-                    ],
+                pw.Text(
+                  safe(branchAddress),
+                  style: pw.TextStyle(
+                    font: fonts.base,
+                    fontSize: 8.2,
+                    color: colorSlate500,
                   ),
                 ),
               ],
