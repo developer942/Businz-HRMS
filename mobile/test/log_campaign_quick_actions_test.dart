@@ -475,6 +475,9 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Customize Quick Actions'), findsOneWidget);
+        expect(find.textContaining('Select modules to show on Home'), findsNothing);
+        expect(find.text('My Overtime'), findsNothing);
+        expect(find.textContaining('Your daily overtime hours'), findsNothing);
         // Employee must NOT see admin-only modules in picker
         expect(find.text('Approvals Center'), findsNothing);
         expect(find.text('Payment Disbursement'), findsNothing);

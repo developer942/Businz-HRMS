@@ -353,11 +353,6 @@ class _ProfileSettingsScreenState extends ConsumerState<ProfileSettingsScreen> {
                 'Theme Preference',
                 style: Theme.of(context).textTheme.titleSmall,
               ),
-              const SizedBox(height: 4),
-              Text(
-                'Switch cleanly between Light and Dark workspaces.',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
               const SizedBox(height: 12),
               AdaptiveSegmentedControl<ThemeMode>(
                 values: const [
@@ -391,28 +386,24 @@ class _ProfileSettingsScreenState extends ConsumerState<ProfileSettingsScreen> {
                     (
                       key: 'ceo_ot_management',
                       title: 'OT Management',
-                      subtitle: 'Overtime policy, department rules & approvals',
                       icon: Icons.more_time_rounded,
                       pastel: AppTokens.pastelAmber,
                     ),
                     (
                       key: 'ceo_leave_settings',
                       title: 'Leave Management Settings',
-                      subtitle: 'Leave policies, quotas & sandwich leave rule',
                       icon: Icons.event_note_outlined,
                       pastel: AppTokens.pastelLavender,
                     ),
                     (
                       key: 'ceo_payroll_settings',
                       title: 'Payroll Settings',
-                      subtitle: 'Salary components, formulas, PF/ESIC & pay cycle',
                       icon: Icons.credit_card_outlined,
                       pastel: AppTokens.pastelMint,
                     ),
                     (
                       key: 'ceo_attendance_time',
                       title: 'Attendance & Time',
-                      subtitle: 'Late policies, GPS geofence, week offs & shifts',
                       icon: Icons.access_time_filled_rounded,
                       pastel: AppTokens.pastelBlue,
                     ),
@@ -429,11 +420,6 @@ class _ProfileSettingsScreenState extends ConsumerState<ProfileSettingsScreen> {
                       title: Text(
                         entry.title,
                         style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      subtitle: Text(
-                        entry.subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => GoRouter.maybeOf(context)
@@ -476,7 +462,6 @@ class _ProfileSettingsScreenState extends ConsumerState<ProfileSettingsScreen> {
                     'Change Password',
                     style: TextStyle(fontWeight: FontWeight.w700),
                   ),
-                  subtitle: const Text('Update your HRMS login credentials'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => _openChangePasswordSheet(context, ref),
                 ),
@@ -500,7 +485,6 @@ class _ProfileSettingsScreenState extends ConsumerState<ProfileSettingsScreen> {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  subtitle: const Text('Clear session tokens on this device'),
                   onTap: () async {
                     final ok = await showAdaptiveConfirmDialog(
                       context: context,

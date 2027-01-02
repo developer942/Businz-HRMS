@@ -322,10 +322,22 @@ void main() {
         expect(find.text('Server Environment'), findsNothing);
         expect(find.textContaining('hrms.businz.com'), findsNothing);
 
-        // 2. Theme Preference has ONLY Light and Dark (no System).
+        // 2. Theme Preference has ONLY Light and Dark (no System) and no redundant subtitles.
         expect(find.text('System'), findsNothing);
         expect(find.text('Light'), findsOneWidget);
         expect(find.text('Dark'), findsOneWidget);
+        expect(
+          find.text('Switch cleanly between Light and Dark workspaces.'),
+          findsNothing,
+        );
+        expect(
+          find.text('Update your HRMS login credentials'),
+          findsNothing,
+        );
+        expect(
+          find.text('Clear session tokens on this device'),
+          findsNothing,
+        );
         expect(capturedRef.read(themeModeProvider), ThemeMode.light);
 
         // Switching to Dark persists cleanly and never uses ThemeMode.system.

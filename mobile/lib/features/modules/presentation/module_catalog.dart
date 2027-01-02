@@ -121,7 +121,7 @@ final moduleCatalog = <ModuleDefinition>[
     permission: 'overtime',
     section: ModuleSection.timeAndAttendance,
     titleForUser: (u) =>
-        (u.isCeo || u.isHr) ? 'Overtime Log' : 'My Overtime',
+        (u.isCeo || u.isHr) ? 'Overtime Log' : 'Overtime',
     subtitleForUser: (u) => (u.isCeo || u.isHr)
         ? 'Daily employee OT hours & eligible amounts'
         : 'Your daily overtime hours & policy payout',
