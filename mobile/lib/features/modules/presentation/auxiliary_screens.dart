@@ -9,6 +9,7 @@ import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/employee_filters.dart';
 import '../../../core/utils/file_share_helper.dart';
+import '../../../core/utils/holiday_matcher.dart';
 import '../../../core/utils/overtime_calculator.dart';
 import '../../../core/utils/payroll_calculator.dart';
 import '../../../core/widgets/adaptive_components.dart';
@@ -1042,8 +1043,8 @@ class _HolidaysScreenState extends ConsumerState<HolidaysScreen> {
     _future = ref.read(hrmsRepositoryProvider).holidays();
   }
 
-  void _reload() =>
-      setState(() => _future = ref.read(hrmsRepositoryProvider).holidays());
+  void _reload() => setState(() =>
+      _future = ref.read(hrmsRepositoryProvider).holidays(forceRefresh: true));
 
   @override
   Widget build(BuildContext context) {
@@ -1264,7 +1265,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     return '$startFmt – ${DateFormat('dd MMM yyyy').format(_effectiveEnd)}';
   }
 
-  void _reload() => setState(() => _future = _load());
+  void _reload() {
+    ref.read(hrmsRepositoryProvider).invalidateCache();
+    setState(() => _future = _load());
+  }
 
   Future<_ReportBundle> _load() async {
     final repo = ref.read(hrmsRepositoryProvider);
@@ -1344,36 +1348,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     }
 
     final weeklySchedules = results[7] as List<Map<String, dynamic>>;
-
-    // Build holiday ISO set (including multi-day holiday ranges)
-    final holidayDates = <String>{};
-    for (final h in holidays) {
-      if (h['isPaid'] == false) continue;
-      final startIso = _isoDate(
-          h['startDate'] ?? h['date'] ?? h['holidayDate'] ?? h['holiday_date']);
-      if (startIso.isEmpty) continue;
-      final startDt = DateTime.tryParse(startIso);
-      if (startDt == null) {
-        holidayDates.add(startIso);
-        continue;
-      }
-      final endIso = _isoDate(h['endDate'] ?? h['end_date']);
-      final endDt = endIso.isNotEmpty ? DateTime.tryParse(endIso) : null;
-      final daysCount = int.tryParse('${h['daysCount'] ?? 1}') ?? 1;
-      var effectiveEnd = startDt;
-      if (endDt != null && !endDt.isBefore(startDt)) {
-        effectiveEnd = endDt;
-      } else if (daysCount > 1) {
-        effectiveEnd = startDt.add(Duration(days: daysCount - 1));
-      }
-      var c = startDt;
-      var guard = 0;
-      while (!c.isAfter(effectiveEnd) && guard < 31) {
-        holidayDates.add(DateFormat('yyyy-MM-dd').format(c));
-        c = c.add(const Duration(days: 1));
-        guard++;
-      }
-    }
 
     // Build employee lookup by code, uuid, and lower name
     final empById = <String, Map<String, dynamic>>{};
@@ -1508,22 +1482,97 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           dt != null ? DateFormat('dd MMM yyyy').format(dt) : entry.dateIso;
     }
 
+    // Resolve assigned shift standard duration per employee for accurate Half Day threshold
+    final shiftDurationById = <String, double>{};
+    final shiftDurationByName = <String, double>{};
+    for (final s in otCtx.shifts) {
+      final hrs = double.tryParse('${s['workingHours'] ?? s['working_hours'] ?? ''}');
+      if (hrs == null || hrs <= 0) continue;
+      final sid = (s['id'] ?? '').toString().trim().toLowerCase();
+      final sname = (s['name'] ?? s['shiftName'] ?? '').toString().trim().toLowerCase();
+      if (sid.isNotEmpty) shiftDurationById[sid] = hrs;
+      if (sname.isNotEmpty) shiftDurationByName[sname] = hrs;
+    }
+    final shiftIdByEmp = <String, String>{};
+    for (final sa in otCtx.shiftAssignments) {
+      final eid = (sa['employee_id'] ?? sa['employeeId'] ?? '').toString().trim().toLowerCase();
+      final sid = (sa['shift_id'] ?? sa['shiftId'] ?? '').toString().trim().toLowerCase();
+      if (eid.isNotEmpty && sid.isNotEmpty) shiftIdByEmp[eid] = sid;
+    }
+
     for (final day in dates) {
       final dIso = DateFormat('yyyy-MM-dd').format(day);
       final dLabel = DateFormat('dd MMM yyyy').format(day);
-      final isWeeklyOff = PayrollCalculator.isDateWeeklyOff(
-          day, null, weeklySchedules);
-      final isHoliday = holidayDates.contains(dIso);
       final isFuture = day.isAfter(todayFloor);
 
       for (final emp in employees) {
         final code = _empCode(emp).toUpperCase();
+        final uuid = (emp['id'] ?? '').toString().trim().toLowerCase();
         final name = _empName(emp);
         final dept = (emp['department'] ?? emp['departmentName'] ?? '')
             .toString()
             .trim();
         final desig =
             (emp['designation'] ?? emp['jobTitle'] ?? '').toString().trim();
+        final empMeta = emp['profile_data'] is Map
+            ? Map<String, dynamic>.from(emp['profile_data'] as Map)
+            : emp['profileData'] is Map
+                ? Map<String, dynamic>.from(emp['profileData'] as Map)
+                : const <String, dynamic>{};
+        final empJoinIso = normalizeCalendarDateOnly(
+          emp['joiningDate'] ??
+              emp['joining_date'] ??
+              emp['dateOfJoining'] ??
+              empMeta['joiningDate'],
+        );
+        final empExitIso = normalizeCalendarDateOnly(
+          emp['exitDate'] ??
+              emp['exit_date'] ??
+              emp['relievingDate'] ??
+              empMeta['exitDate'],
+        );
+        if (empJoinIso != null && dIso.compareTo(empJoinIso) < 0) continue;
+        if (empExitIso != null && dIso.compareTo(empExitIso) > 0) continue;
+
+        final empWeeklyOff = emp['weekly_off'] ??
+            emp['weeklyOff'] ??
+            empMeta['weeklyOff'] ??
+            (empMeta['shiftDetails'] is Map
+                ? (empMeta['shiftDetails'] as Map)['weeklyOff']
+                : null);
+        final empLocation = (emp['workLocation'] ??
+                emp['work_location'] ??
+                emp['branch'] ??
+                emp['location'] ??
+                empMeta['workLocation'] ??
+                empMeta['branch'] ??
+                '')
+            .toString()
+            .trim();
+        final isWeeklyOff = PayrollCalculator.isDateWeeklyOff(
+          day,
+          empWeeklyOff,
+          weeklySchedules,
+        );
+        final isHoliday = findHolidayForDate(
+              holidays,
+              dIso,
+              employeeLocation: empLocation,
+            ) !=
+            null;
+        final assignedShiftId =
+            shiftIdByEmp[uuid] ?? shiftIdByEmp[code.toLowerCase()];
+        final workShiftName =
+            (emp['work_shift'] ?? emp['workShift'] ?? '').toString().trim().toLowerCase();
+        final shiftHrs = (assignedShiftId != null
+                ? shiftDurationById[assignedShiftId]
+                : null) ??
+            (workShiftName.isNotEmpty
+                ? shiftDurationByName[workShiftName]
+                : null) ??
+            9.0;
+        final halfDayThresholdHrs = shiftHrs * 0.7;
+
         final key = '$code|$dIso';
         final att = attByEmpDate[key];
         final lr = leaveByEmpDate[key];
@@ -1576,7 +1625,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               (!isManualOverride &&
                   checkOut != '-' &&
                   workHrs > 0 &&
-                  workHrs < 6.3);
+                  workHrs < halfDayThresholdHrs);
 
           if (stLower == 'absent') {
             absentRows.add(_ReportRow(

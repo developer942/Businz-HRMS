@@ -145,9 +145,9 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
     );
   }
 
-  void _reload({bool invalidate = false}) {
+  void _reload({bool invalidate = true}) {
     if (invalidate) {
-      ref.read(hrmsRepositoryProvider).invalidatePayrollCache();
+      ref.read(hrmsRepositoryProvider).invalidateCache();
     }
     setState(() => _future = _load());
   }

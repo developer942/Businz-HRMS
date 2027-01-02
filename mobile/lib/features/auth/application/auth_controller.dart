@@ -89,8 +89,14 @@ class AuthController extends AsyncNotifier<AppUser?> {
     // Only emit a state update if authoritative identity/entitlements changed,
     // avoiding an unnecessary full HomeShell rebuild on every boot.
     final changed = fresh.id != cached.id ||
+        fresh.employeeId != cached.employeeId ||
+        fresh.email != cached.email ||
         fresh.role != cached.role ||
         fresh.name != cached.name ||
+        fresh.department != cached.department ||
+        fresh.designation != cached.designation ||
+        fresh.attendanceMethod != cached.attendanceMethod ||
+        fresh.canonicalAttendanceMethod != cached.canonicalAttendanceMethod ||
         fresh.avatarUrl != cached.avatarUrl ||
         fresh.companyId != cached.companyId ||
         fresh.mustChangePassword != cached.mustChangePassword ||
@@ -275,6 +281,21 @@ class AuthController extends AsyncNotifier<AppUser?> {
       }
     } catch (_) {
       // Non-fatal in offline mode: keep the company's last saved entitlement list.
+    }
+  }
+
+  /// Refreshes the signed-in user profile (`attendanceMethod`, `role`,
+  /// `department`, `designation`, `name`, `avatarUrl`) from `/auth/me` on app
+  /// resume so HR updates made on Web take effect without an app restart.
+  Future<void> refreshSessionUser() async {
+    final current = state.value;
+    if (current == null) return;
+    final repo = ref.read(authRepositoryProvider);
+    if (repo.runtimeType != AuthRepository) return;
+    try {
+      await _revalidateSessionInBackground(repo, current);
+    } catch (_) {
+      // Non-fatal on offline resume.
     }
   }
 }

@@ -87,6 +87,197 @@ export class AttendancePunchError extends Error {
   }
 }
 
+const HOLIDAY_SETTING_PRIORITY = [
+  'holiday_policies_data',
+  'holidays_data',
+  'holidays',
+  'holiday_calendar',
+] as const;
+
+const DAY_NAMES_LOWER = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as const;
+
+export function matchesHolidayLocation(
+  holiday: Record<string, any>,
+  employeeLocation?: string | null
+): boolean {
+  const rawLoc = String(
+    holiday?.applicableLocation ?? holiday?.location ?? holiday?.branch ?? ''
+  )
+    .trim()
+    .toLowerCase();
+  if (
+    !rawLoc ||
+    rawLoc === 'all' ||
+    rawLoc === 'any' ||
+    rawLoc.includes('all site') ||
+    rawLoc.includes('all location') ||
+    rawLoc.includes('all branch') ||
+    rawLoc.includes('company wide') ||
+    rawLoc.includes('company-wide') ||
+    rawLoc.includes('all office') ||
+    rawLoc.includes('pan india') ||
+    rawLoc.includes('global')
+  ) {
+    return true;
+  }
+  const empLoc = String(employeeLocation || '').trim().toLowerCase();
+  if (!empLoc) return true;
+  return empLoc.includes(rawLoc) || rawLoc.includes(empLoc);
+}
+
+export function extractFlatHolidays(settingVal: unknown): Record<string, any>[] {
+  if (!Array.isArray(settingVal)) return [];
+  const out: Record<string, any>[] = [];
+  for (const item of settingVal) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, any>;
+    if (Array.isArray(obj.holidays)) {
+      const policyName = String(obj.name || obj.policyName || 'Company');
+      for (const h of obj.holidays) {
+        if (h && typeof h === 'object') {
+          out.push({ ...(h as Record<string, any>), policyName });
+        }
+      }
+    } else {
+      out.push(obj);
+    }
+  }
+  return out;
+}
+
+export function selectCompanyHolidaysFromRows(
+  rows: Array<{ setting_key?: string; setting_val?: unknown }>
+): Record<string, any>[] {
+  const byKey = new Map<string, unknown>();
+  for (const r of rows) {
+    const k = String(r.setting_key || '').trim();
+    if (k) byKey.set(k, r.setting_val);
+  }
+  for (const key of HOLIDAY_SETTING_PRIORITY) {
+    if (!byKey.has(key)) continue;
+    const flat = extractFlatHolidays(byKey.get(key));
+    if (flat.length > 0 || key === 'holiday_policies_data') {
+      return flat;
+    }
+  }
+  return [];
+}
+
+function normalizeYmdDate(raw: unknown): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) {
+    return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+  }
+  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  return null;
+}
+
+function addDaysYmd(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+export function findHolidayForDate(
+  holidays: Record<string, any>[],
+  dateStr: string,
+  employeeLocation?: string | null
+): { isHoliday: boolean; holidayName?: string } {
+  const target = normalizeYmdDate(dateStr);
+  if (!target) return { isHoliday: false };
+  for (const h of holidays) {
+    if (!matchesHolidayLocation(h, employeeLocation)) continue;
+    const startIso = normalizeYmdDate(h?.startDate ?? h?.date ?? h?.holidayDate ?? h?.holiday_date);
+    if (!startIso) continue;
+    const endIsoRaw = normalizeYmdDate(h?.endDate ?? h?.end_date);
+    const daysCount = Math.max(1, Math.min(31, Number(h?.daysCount ?? 1) || 1));
+    const endIso =
+      endIsoRaw && endIsoRaw >= startIso
+        ? endIsoRaw
+        : daysCount > 1
+          ? addDaysYmd(startIso, daysCount - 1)
+          : startIso;
+    if (target >= startIso && target <= endIso) {
+      return {
+        isHoliday: true,
+        holidayName: String(h?.name || h?.title || h?.holidayName || 'Holiday'),
+      };
+    }
+  }
+  return { isHoliday: false };
+}
+
+function matchesSingleWeekOffRule(dateUtc: Date, rawRule: string): boolean {
+  const rule = rawRule.trim().toLowerCase();
+  if (!rule) return false;
+  const dow = dateUtc.getUTCDay();
+  const dayName = DAY_NAMES_LOWER[dow];
+  const shortName = dayName.slice(0, 3);
+  if (!rule.includes(dayName) && !new RegExp(`\\b${shortName}\\b`).test(rule)) {
+    return false;
+  }
+  const nth = Math.floor((dateUtc.getUTCDate() - 1) / 7) + 1;
+  const ordinals = new Set<number>();
+  if (/\b1st\b|\bfirst\b/.test(rule)) ordinals.add(1);
+  if (/\b2nd\b|\bsecond\b/.test(rule)) ordinals.add(2);
+  if (/\b3rd\b|\bthird\b/.test(rule)) ordinals.add(3);
+  if (/\b4th\b|\bfourth\b/.test(rule)) ordinals.add(4);
+  if (/\b5th\b|\bfifth\b/.test(rule)) ordinals.add(5);
+  if (rule.includes('alternate') && ordinals.size === 0) {
+    ordinals.add(2);
+    ordinals.add(4);
+  }
+  if (ordinals.size > 0) {
+    return ordinals.has(nth);
+  }
+  return true;
+}
+
+export function isDateWeeklyOffForEmployee(
+  dateStr: string,
+  employeeWeeklyOff: unknown,
+  weeklySchedules: Record<string, any>[]
+): boolean {
+  const norm = normalizeYmdDate(dateStr);
+  if (!norm) return false;
+  const [y, m, d] = norm.split('-').map(Number);
+  const dtUtc = new Date(Date.UTC(y, m - 1, d));
+
+  const parseRules = (raw: unknown): string[] => {
+    if (!raw) return [];
+    if (Array.isArray(raw)) {
+      return raw.map((x) => String(x || '').trim()).filter(Boolean);
+    }
+    return String(raw)
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
+  };
+
+  const empRules = parseRules(employeeWeeklyOff);
+  if (empRules.length > 0) {
+    return empRules.some((r) => matchesSingleWeekOffRule(dtUtc, r));
+  }
+
+  if (Array.isArray(weeklySchedules) && weeklySchedules.length > 0) {
+    const active =
+      weeklySchedules.find((s) => s?.isDefault === true) ||
+      weeklySchedules.find((s) => String(s?.status || 'Active').toLowerCase() === 'active') ||
+      weeklySchedules[0];
+    const schedRules = parseRules(active?.offDays ?? active?.off_days ?? active?.weeklyOff);
+    if (schedRules.length > 0) {
+      return schedRules.some((r) => matchesSingleWeekOffRule(dtUtc, r));
+    }
+  }
+
+  return dtUtc.getUTCDay() === 0;
+}
+
 let attendanceSchemaEnsured = false;
 
 const serverReverseGeocodeCache = new Map<string, string>();
@@ -420,7 +611,8 @@ export class AttendanceRepository {
     employeeUuid: string | undefined,
     employeeCode: string,
     dateStr: string,
-    companyId = 'company-a'
+    companyId = 'company-a',
+    employeeLocation?: string | null
   ): Promise<{
     holidayInfo: { isHoliday: boolean; holidayName?: string };
     leaveInfo: { isOnApprovedLeave: boolean; leaveType?: string };
@@ -431,18 +623,28 @@ export class AttendanceRepository {
     let leaveType: string | undefined;
 
     try {
-      const hRes = await query<{ setting_val: any }>(
-        `SELECT setting_val FROM public.company_settings WHERE company_id = $1 AND setting_key IN ('holidays_data', 'holidays') LIMIT 1`,
+      const hRes = await query<{ setting_key: string; setting_val: any }>(
+        `SELECT setting_key, setting_val
+         FROM public.company_settings
+         WHERE company_id = $1
+           AND setting_key IN ('holiday_policies_data', 'holidays_data', 'holidays', 'holiday_calendar')`,
         [companyId]
       );
-      const list = hRes.rows[0]?.setting_val;
-      if (Array.isArray(list)) {
-        const match = list.find((h: any) => String(h?.date || '').slice(0, 10) === dateStr);
-        if (match) {
-          isHoliday = true;
-          holidayName = String(match.name || match.holidayName || 'Holiday');
+      const holidays = selectCompanyHolidaysFromRows(hRes.rows || []);
+      let resolvedLocation = employeeLocation;
+      if (resolvedLocation === undefined && employeeUuid) {
+        const locRes = await query<{ profile_data: any }>(
+          `SELECT profile_data FROM public.employees WHERE id = $1 AND company_id = $2 LIMIT 1`,
+          [employeeUuid, companyId]
+        ).catch(() => ({ rows: [] as Array<{ profile_data: any }> }));
+        const pd = locRes.rows[0]?.profile_data;
+        if (pd && typeof pd === 'object') {
+          resolvedLocation = String(pd.workLocation || pd.branch || pd.location || '').trim() || null;
         }
       }
+      const match = findHolidayForDate(holidays, dateStr, resolvedLocation);
+      isHoliday = match.isHoliday;
+      holidayName = match.holidayName;
     } catch {
       // Ignore holiday lookup failure
     }
@@ -750,10 +952,38 @@ export class AttendanceRepository {
   async getTodaySummary(dateStr?: string, companyId = 'company-a'): Promise<AttendanceTodaySummary> {
     const timeZone = await this.getCompanyTimezone(companyId);
     const today = dateStr || toDateStr(toTimezoneWallClockDate(new Date(), timeZone));
-    const [rawRecords, activeEmpsRaw] = await Promise.all([
+    const [rawRecords, activeEmpsRaw, calendarSettingsRows, approvedLeaveRows] = await Promise.all([
       this.getAll({ date: today, companyId }),
       employeeRepository.getAllEmployees({ includeInactive: false, companyId }),
+      query<{ setting_key: string; setting_val: any }>(
+        `SELECT setting_key, setting_val
+         FROM public.company_settings
+         WHERE company_id = $1
+           AND setting_key IN ('holiday_policies_data', 'holidays_data', 'holidays', 'holiday_calendar', 'weekly_schedules_data')`,
+        [companyId]
+      )
+        .then((r) => r.rows || [])
+        .catch(() => [] as Array<{ setting_key: string; setting_val: any }>),
+      query<{ employee_id: string; leave_type: string }>(
+        `SELECT employee_id::text AS employee_id, leave_type
+         FROM public.leave_requests
+         WHERE company_id = $1
+           AND status::text = 'Approved'
+           AND start_date <= $2::date
+           AND end_date >= $2::date`,
+        [companyId, today]
+      )
+        .then((r) => r.rows || [])
+        .catch(() => [] as Array<{ employee_id: string; leave_type: string }>),
     ]);
+
+    const holidays = selectCompanyHolidaysFromRows(calendarSettingsRows);
+    const weeklySchedRow = calendarSettingsRows.find(
+      (r) => String(r.setting_key || '').trim() === 'weekly_schedules_data'
+    );
+    const weeklySchedules = Array.isArray(weeklySchedRow?.setting_val)
+      ? (weeklySchedRow!.setting_val as Record<string, any>[])
+      : [];
 
     const activeEmps = activeEmpsRaw.filter((e) => {
       const statusNorm = String(e.status || 'Active').trim().toLowerCase();
@@ -766,6 +996,17 @@ export class AttendanceRepository {
       if (!canonical) continue;
       if (emp.employeeId) canonicalKeyById.set(String(emp.employeeId).trim().toLowerCase(), canonical);
       if (emp.id) canonicalKeyById.set(String(emp.id).trim().toLowerCase(), canonical);
+    }
+
+    const approvedLeaveCanonicals = new Set<string>();
+    for (const lr of approvedLeaveRows) {
+      const lt = String(lr.leave_type || '').trim().toLowerCase();
+      if (lt.includes('work from home') || lt === 'wfh' || lt.includes('field visit') || lt.includes('on duty')) {
+        continue;
+      }
+      const rawKey = String(lr.employee_id || '').trim().toLowerCase();
+      const canonical = canonicalKeyById.get(rawKey);
+      if (canonical) approvedLeaveCanonicals.add(canonical);
     }
 
     // Restrict today's attendance strictly to active non-CEO staff and deduplicate per employee
@@ -784,13 +1025,16 @@ export class AttendanceRepository {
     const records = Array.from(activeRecordsByEmp.values());
     const totalEmployees = activeEmps.length;
 
-    const presentCount = records.filter(
-      (r) =>
-        r.status === 'Present' ||
-        r.status === 'Late' ||
-        r.status === 'Half Day' ||
-        r.status === 'Work From Home'
-    ).length;
+    const isPresentRecord = (r: AttendanceLogRecord): boolean =>
+      r.status === 'Present' ||
+      r.status === 'Late' ||
+      r.status === 'Half Day' ||
+      r.status === 'Work From Home';
+
+    const isOnDutyRecord = (r: AttendanceLogRecord): boolean =>
+      (r.status === 'On Duty' || r.method === 'Field Duty') && !isPresentRecord(r);
+
+    const presentCount = records.filter(isPresentRecord).length;
     const isNonLateLabel = (val?: string | null): boolean => {
       const low = String(val || '').trim().toLowerCase();
       return !low || low === 'on time' || low === 'on-time' || low === 'ontime' || low === 'within grace' || low === 'early' || low === 'n/a' || low === 'none';
@@ -809,15 +1053,75 @@ export class AttendanceRepository {
       }
       return Boolean((r.lateDurationMinutes && r.lateDurationMinutes > 0) || !isNonLateLabel(r.lateStatus));
     }).length;
-    const onDutyCount = records.filter(
-      (r) =>
-        (r.status === 'On Duty' || r.method === 'Field Duty') &&
-        r.status !== 'Present' &&
-        r.status !== 'Late' &&
-        r.status !== 'Half Day' &&
-        r.status !== 'Work From Home'
-    ).length;
-    const absentCount = Math.max(0, totalEmployees - presentCount - onDutyCount);
+    const onDutyCount = records.filter(isOnDutyRecord).length;
+
+    // Classify remaining active staff accurately: Holiday / Week Off / On Leave are NEVER Absent!
+    let onLeaveCount = 0;
+    let holidayCount = 0;
+    let weekOffCount = 0;
+    let absentCount = 0;
+    const companyHoliday = findHolidayForDate(holidays, today, null);
+    let resolvedHolidayName: string | null = companyHoliday.isHoliday ? companyHoliday.holidayName || 'Holiday' : null;
+
+    for (const emp of activeEmps) {
+      const canonical = String(emp.employeeId || emp.id || '').trim().toLowerCase();
+      if (!canonical) continue;
+      const rec = activeRecordsByEmp.get(canonical);
+      if (rec && (isPresentRecord(rec) || isOnDutyRecord(rec))) {
+        continue;
+      }
+
+      const pd = ((emp as any).profile_data || (emp as any).profileData || {}) as Record<string, any>;
+      const joinIso = normalizeYmdDate((emp as any).joiningDate ?? (emp as any).joining_date ?? pd.joiningDate);
+      if (joinIso && joinIso > today) {
+        continue;
+      }
+
+      const recStatusLow = String(rec?.status || '').trim().toLowerCase();
+      if (recStatusLow === 'holiday') {
+        holidayCount++;
+        continue;
+      }
+      if (recStatusLow === 'week off' || recStatusLow === 'weekly off') {
+        weekOffCount++;
+        continue;
+      }
+      if (recStatusLow === 'on leave' || recStatusLow === 'leave' || recStatusLow === 'paid leave' || recStatusLow === 'unpaid leave') {
+        onLeaveCount++;
+        continue;
+      }
+
+      const empLoc = String(
+        (emp as any).workLocation ?? (emp as any).location ?? (emp as any).branch ?? pd.workLocation ?? pd.branch ?? ''
+      ).trim() || null;
+      const empHoliday = findHolidayForDate(holidays, today, empLoc);
+      if (empHoliday.isHoliday) {
+        holidayCount++;
+        if (!resolvedHolidayName) resolvedHolidayName = empHoliday.holidayName || 'Holiday';
+        continue;
+      }
+
+      const empWeeklyOff =
+        (emp as any).weeklyOff ??
+        (emp as any).weekly_off ??
+        pd.weeklyOff ??
+        pd.shiftDetails?.weeklyOff ??
+        null;
+      if (isDateWeeklyOffForEmployee(today, empWeeklyOff, weeklySchedules)) {
+        weekOffCount++;
+        continue;
+      }
+
+      if (approvedLeaveCanonicals.has(canonical)) {
+        onLeaveCount++;
+        continue;
+      }
+
+      absentCount++;
+    }
+
+    const isHoliday = companyHoliday.isHoliday || (totalEmployees > 0 && holidayCount > 0 && absentCount === 0 && holidayCount >= weekOffCount);
+    const isWeekOff = !isHoliday && (isDateWeeklyOffForEmployee(today, null, weeklySchedules) || (totalEmployees > 0 && weekOffCount > 0 && absentCount === 0));
 
     return {
       totalEmployees,
@@ -825,6 +1129,12 @@ export class AttendanceRepository {
       absentCount,
       lateCount,
       onDutyCount,
+      onLeaveCount,
+      holidayCount,
+      weekOffCount,
+      isHoliday,
+      holidayName: isHoliday ? resolvedHolidayName : null,
+      isWeekOff,
       attendancePercentage:
         totalEmployees > 0
           ? Math.round(((presentCount + onDutyCount) / totalEmployees) * 100)

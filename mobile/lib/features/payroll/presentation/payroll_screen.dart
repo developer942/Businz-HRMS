@@ -57,6 +57,7 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
   }
 
   void _reload() {
+    ref.read(hrmsRepositoryProvider).invalidateCache();
     setState(() {
       _future = _load();
     });

@@ -370,7 +370,10 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
       if (mounted) setState(() => _statusStep = 'Checking shift status…');
       var status = _shiftStatus;
       try {
-        final raw = await repo.shiftStatus(user.employeeId);
+        final raw = await repo.shiftStatus(
+          user.employeeId,
+          forceRefresh: true,
+        );
         status = raw['data'] is Map
             ? Map<String, dynamic>.from(raw['data'] as Map)
             : Map<String, dynamic>.from(raw);

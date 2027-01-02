@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart';
 import '../../../app/providers.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/holiday_matcher.dart';
 import '../../../core/utils/overtime_calculator.dart';
 import '../../../core/utils/payroll_calculator.dart';
 import '../../../core/widgets/adaptive_components.dart';
@@ -158,9 +159,12 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
     );
   }
 
-  void _reload() => setState(() {
-        _future = _load();
-      });
+  void _reload() {
+    ref.read(hrmsRepositoryProvider).invalidateCache();
+    setState(() {
+      _future = _load();
+    });
+  }
 
   Future<void> _choosePeriod() async {
     var month = _month;
@@ -2283,26 +2287,8 @@ String? _normalizeDateOnly(dynamic raw) {
 bool _holidayAppliesToLocation(
   Map<String, dynamic> holiday,
   String? employeeLocation,
-) {
-  final rawLoc = (holiday['applicableLocation'] ??
-          holiday['location'] ??
-          holiday['branch'] ??
-          '')
-      .toString()
-      .trim()
-      .toLowerCase();
-  if (rawLoc.isEmpty ||
-      rawLoc == 'all' ||
-      rawLoc == 'all locations' ||
-      rawLoc == 'all branches' ||
-      rawLoc == 'company wide' ||
-      rawLoc == 'any') {
-    return true;
-  }
-  final empLoc = (employeeLocation ?? '').trim().toLowerCase();
-  if (empLoc.isEmpty) return true;
-  return empLoc.contains(rawLoc) || rawLoc.contains(empLoc);
-}
+) =>
+    holidayAppliesToLocation(holiday, employeeLocation);
 
 /// Expands approved leave requests into a `YYYY-MM-DD -> leave` lookup for a
 /// given `(year, month)`.

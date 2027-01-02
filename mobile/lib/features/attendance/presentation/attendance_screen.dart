@@ -158,7 +158,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     return statusMap;
   }
 
-  void _reload() => setState(() => _future = _load());
+  void _reload() {
+    ref.read(hrmsRepositoryProvider).invalidateCache();
+    setState(() => _future = _load());
+  }
 
   Future<void> _punch(Map<String, dynamic> status) async {
     if (_submitting) return;

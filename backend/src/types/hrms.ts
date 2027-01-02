@@ -209,6 +209,12 @@ export interface AttendanceTodaySummary {
   absentCount: number;
   lateCount: number;
   onDutyCount: number;
+  onLeaveCount?: number;
+  holidayCount?: number;
+  weekOffCount?: number;
+  isHoliday?: boolean;
+  holidayName?: string | null;
+  isWeekOff?: boolean;
   attendancePercentage: number;
 }
 

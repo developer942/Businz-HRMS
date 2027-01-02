@@ -75,7 +75,10 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen> {
     );
   }
 
-  void _reload() => setState(() => _future = _load());
+  void _reload() {
+    ref.read(hrmsRepositoryProvider).invalidateCache();
+    setState(() => _future = _load());
+  }
 
   Future<void> _apply({String? initialType}) async {
     final saved = await showModalBottomSheet<bool>(

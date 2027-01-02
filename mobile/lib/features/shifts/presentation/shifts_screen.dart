@@ -64,7 +64,10 @@ class _ShiftsScreenState extends ConsumerState<ShiftsScreen> {
     );
   }
 
-  void _reload() => setState(() => _future = _load());
+  void _reload() {
+    ref.read(hrmsRepositoryProvider).invalidateCache();
+    setState(() => _future = _load());
+  }
 
   bool _assignedTo(Map<String, dynamic> shift, AppUser user) {
     final assignments = shift['assignments'];

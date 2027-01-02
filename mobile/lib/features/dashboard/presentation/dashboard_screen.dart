@@ -13,7 +13,9 @@ import '../../../core/models/permission_matrix.dart';
 import '../../../core/storage/secure_session_store.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/employee_filters.dart';
+import '../../../core/utils/holiday_matcher.dart';
 import '../../../core/utils/overtime_calculator.dart';
+import '../../../core/utils/payroll_calculator.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../auth/application/auth_controller.dart';
@@ -298,6 +300,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             .catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
+    final holidaysFuture = (!user.isCeo && hasAnyAttendance)
+        ? (repo.holidays(forceRefresh: forceRefresh)
+            as Future<List<Map<String, dynamic>>>)
+            .catchError((_) => <Map<String, dynamic>>[])
+        : Future.value(<Map<String, dynamic>>[]);
+
+    final weeklySchedulesFuture = (!user.isCeo && hasAnyAttendance)
+        ? (repo.weeklySchedules(forceRefresh: forceRefresh)
+            as Future<List<Map<String, dynamic>>>)
+            .catchError((_) => <Map<String, dynamic>>[])
+        : Future.value(<Map<String, dynamic>>[]);
+
     final results = await Future.wait<dynamic>([
       summaryFuture,
       leavesFuture,
@@ -310,6 +324,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       payrollFuture,
       shiftRequestsFuture,
       myAttendanceFuture,
+      holidaysFuture,
+      weeklySchedulesFuture,
     ]);
 
     final rawSummary = results[0];
@@ -346,6 +362,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       shiftRequests: results[9] as List<Map<String, dynamic>>,
       trend: const [],
       myAttendance: results[10] as List<Map<String, dynamic>>,
+      holidays: results[11] as List<Map<String, dynamic>>,
+      weeklySchedules: results[12] as List<Map<String, dynamic>>,
       myAttendanceRaw: const [],
       overtimeRecords: const [],
       currentEmployeeId: user.employeeId,
@@ -800,7 +818,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (hasAttendanceLog)
         BusinzKpiCard(
           label: 'Present Days',
-          value: '${data.myPresentDays}',
+          value: data.myPresentDaysLabel,
           unitOrSecondary: '/ ${data.elapsedWorkingDays}',
           icon: Icons.calendar_today_outlined,
           pastelColor: AppTokens.pastelMint,
@@ -906,8 +924,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             final status =
                 (task['overallStatus'] ?? task['status'] ?? 'OPEN').toString();
             final due = formatDisplayDate(task['dueDate']?.toString());
-            final progress =
-                double.tryParse('${task['completionPercentage'] ?? 0}') ?? 0;
+            final progress = double.tryParse(
+                  '${task['overallProgress'] ?? task['overall_progress'] ?? task['completionPercentage'] ?? 0}',
+                ) ??
+                0;
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: BusinzTaskCard(
@@ -942,7 +962,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final absent = _num(data.summary, ['absentCount', 'absent']);
     final late = _num(data.summary, ['lateCount', 'late']);
     final onDuty = _num(data.summary, ['onDutyCount', 'onDuty']);
+    final onLeave = _num(data.summary, ['onLeaveCount', 'onLeave']);
     final totalStaff = _num(data.summary, ['totalEmployees', 'total']);
+    final isHoliday = data.summary['isHoliday'] == true;
+    final holidayName = (data.summary['holidayName'] ?? '').toString().trim();
+    final isWeekOff = data.summary['isWeekOff'] == true;
     final pendingLeaves = data.pendingLeavesCount;
     final pendingClaims = data.pendingApprovalClaimsCount;
     final pendingShifts = data.pendingShiftsCount;
@@ -1083,6 +1107,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               absent: absent,
               late: late,
               onDuty: onDuty,
+              onLeave: onLeave,
+              isHoliday: isHoliday,
+              holidayName: holidayName,
+              isWeekOff: isWeekOff,
               total: totalStaff,
             ),
           ),
@@ -1142,7 +1170,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (hasAttendanceLog)
         BusinzKpiCard(
           label: 'Attendance',
-          value: '${data.myPresentDays}',
+          value: data.myPresentDaysLabel,
           unitOrSecondary: '/ ${data.elapsedWorkingDays}',
           icon: Icons.calendar_today_outlined,
           pastelColor: AppTokens.pastelMint,
@@ -1261,7 +1289,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final absent = _num(data.summary, ['absentCount', 'absent']);
     final late = _num(data.summary, ['lateCount', 'late']);
     final onDuty = _num(data.summary, ['onDutyCount', 'onDuty']);
+    final onLeave = _num(data.summary, ['onLeaveCount', 'onLeave']);
     final totalStaff = _num(data.summary, ['totalEmployees', 'total']);
+    final isHoliday = data.summary['isHoliday'] == true;
+    final holidayName = (data.summary['holidayName'] ?? '').toString().trim();
+    final isWeekOff = data.summary['isWeekOff'] == true;
 
     final pendingLeaves = data.pendingLeavesCount;
     final pendingClaims = data.pendingApprovalClaimsCount;
@@ -1373,6 +1405,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               absent: absent,
               late: late,
               onDuty: onDuty,
+              onLeave: onLeave,
+              isHoliday: isHoliday,
+              holidayName: holidayName,
+              isWeekOff: isWeekOff,
               total: totalStaff,
             ),
           ),
@@ -1703,6 +1739,10 @@ class _AttendanceDonutCard extends StatelessWidget {
     required this.late,
     required this.onDuty,
     required this.total,
+    this.onLeave = 0,
+    this.isHoliday = false,
+    this.holidayName = '',
+    this.isWeekOff = false,
   });
 
   final int present;
@@ -1710,18 +1750,32 @@ class _AttendanceDonutCard extends StatelessWidget {
   final int late;
   final int onDuty;
   final int total;
+  final int onLeave;
+  final bool isHoliday;
+  final String holidayName;
+  final bool isWeekOff;
 
   @override
   Widget build(BuildContext context) {
     final onTime = (present - late).clamp(0, present);
-    final values = [onTime, late, absent, onDuty];
-    const colors = [
+    final values = [onTime, late, absent, onDuty, if (onLeave > 0) onLeave];
+    final colors = [
       AppTokens.brandEmerald,
       AppTokens.warning,
       AppTokens.danger,
       AppTokens.info,
+      if (onLeave > 0) const Color(0xFF7C3AED),
     ];
-    const labels = ['On Time', 'Late', 'Absent', 'On Duty'];
+    final labels = [
+      'On Time',
+      'Late',
+      'Absent',
+      'On Duty',
+      if (onLeave > 0) 'On Leave',
+    ];
+    final offDayLabel = isHoliday
+        ? (holidayName.isNotEmpty ? 'Holiday · $holidayName' : 'Company Holiday')
+        : (isWeekOff ? 'Weekly Off' : null);
 
     return BusinzGlossCard(
       padding: const EdgeInsets.all(16),
@@ -1729,9 +1783,36 @@ class _AttendanceDonutCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            "Today's Attendance",
-            style: Theme.of(context).textTheme.titleMedium,
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  "Today's Attendance",
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              if (offDayLabel != null)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: (isHoliday ? AppTokens.info : const Color(0xFF7C3AED))
+                        .withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    offDayLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color:
+                          isHoliday ? AppTokens.info : const Color(0xFF7C3AED),
+                    ),
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 14),
           Row(
@@ -1759,7 +1840,7 @@ class _AttendanceDonutCard extends StatelessWidget {
               Expanded(
                 child: Column(
                   children: List.generate(
-                    4,
+                    labels.length,
                     (i) => Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: Row(
@@ -2248,6 +2329,8 @@ class _DashboardData {
     required this.shiftRequests,
     required this.trend,
     required this.myAttendance,
+    this.holidays = const [],
+    this.weeklySchedules = const [],
     this.myAttendanceRaw = const [],
     this.overtimeRecords = const [],
     this.otEmployees = const [],
@@ -2277,6 +2360,8 @@ class _DashboardData {
   final List<Map<String, dynamic>> shiftRequests;
   final List<List<Map<String, dynamic>>> trend;
   final List<Map<String, dynamic>> myAttendance;
+  final List<Map<String, dynamic>> holidays;
+  final List<Map<String, dynamic>> weeklySchedules;
   final List<Map<String, dynamic>> myAttendanceRaw;
   final List<Map<String, dynamic>> overtimeRecords;
   final List<Map<String, dynamic>> otEmployees;
@@ -2306,6 +2391,8 @@ class _DashboardData {
     List<Map<String, dynamic>>? shiftRequests,
     List<List<Map<String, dynamic>>>? trend,
     List<Map<String, dynamic>>? myAttendance,
+    List<Map<String, dynamic>>? holidays,
+    List<Map<String, dynamic>>? weeklySchedules,
     List<Map<String, dynamic>>? myAttendanceRaw,
     List<Map<String, dynamic>>? overtimeRecords,
     List<Map<String, dynamic>>? otEmployees,
@@ -2329,6 +2416,8 @@ class _DashboardData {
         shiftRequests: shiftRequests ?? this.shiftRequests,
         trend: trend ?? this.trend,
         myAttendance: myAttendance ?? this.myAttendance,
+        holidays: holidays ?? this.holidays,
+        weeklySchedules: weeklySchedules ?? this.weeklySchedules,
         myAttendanceRaw: myAttendanceRaw ?? this.myAttendanceRaw,
         overtimeRecords: overtimeRecords ?? this.overtimeRecords,
         otEmployees: otEmployees ?? this.otEmployees,
@@ -2380,6 +2469,8 @@ class _DashboardData {
       'loans': loans.take(25).toList(growable: false),
       'shiftRequests': shiftRequests.take(25).toList(growable: false),
       'myAttendance': myAttendance.take(45).toList(growable: false),
+      'holidays': holidays.take(40).toList(growable: false),
+      'weeklySchedules': weeklySchedules.take(10).toList(growable: false),
       'myAttendanceRaw': selfAttRaw,
       'overtimeRecords': overtimeRecords.take(45).toList(growable: false),
       'otEmployees': selfOtEmps,
@@ -2418,6 +2509,8 @@ class _DashboardData {
         shiftRequests: _mapList(json['shiftRequests']),
         trend: const [],
         myAttendance: _mapList(json['myAttendance']),
+        holidays: _mapList(json['holidays']),
+        weeklySchedules: _mapList(json['weeklySchedules']),
         myAttendanceRaw: _mapList(json['myAttendanceRaw']),
         overtimeRecords: _mapList(json['overtimeRecords']),
         otEmployees: _mapList(json['otEmployees']),
@@ -2458,24 +2551,94 @@ class _DashboardData {
     return byDate.values.toList(growable: false);
   }();
 
-  late final int myPresentDays = _thisMonthAttendance.where((row) {
-    final s = (row['status'] ?? '').toString().trim().toLowerCase();
-    return s.contains('present') ||
-        s.contains('late') ||
-        s.contains('half') ||
-        s.contains('wfh') ||
-        s.contains('duty') ||
-        s.contains('field');
-  }).length;
+  late final double myPresentDays = () {
+    double total = 0;
+    for (final row in _thisMonthAttendance) {
+      final s = (row['status'] ?? '').toString().trim().toLowerCase();
+      if (s.contains('half') || s == 'hd') {
+        total += 0.5;
+      } else if (s.contains('present') ||
+          s.contains('late') ||
+          s.contains('wfh') ||
+          s.contains('duty') ||
+          s.contains('field')) {
+        total += 1.0;
+      }
+    }
+    return total;
+  }();
+
+  String get myPresentDaysLabel => myPresentDays % 1 == 0
+      ? '${myPresentDays.toInt()}'
+      : myPresentDays.toStringAsFixed(1);
 
   late final int elapsedWorkingDays = () {
     final now = OvertimeCalculator.istNow();
+    final mPad = now.month.toString().padLeft(2, '0');
+    final monthStart = '${now.year}-$mPad-01';
+    final todayIso =
+        '${now.year}-$mPad-${now.day.toString().padLeft(2, '0')}';
+
+    // Match self record from otEmployees if loaded for location / weeklyOff / joiningDate
+    final codeLow = currentEmployeeId.trim().toLowerCase();
+    final idLow = currentUserId.trim().toLowerCase();
+    Map<String, dynamic>? selfEmp;
+    for (final e in otEmployees) {
+      final c = (e['employeeId'] ?? e['employee_id'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final u = (e['id'] ?? '').toString().trim().toLowerCase();
+      if ((codeLow.isNotEmpty && c == codeLow) ||
+          (idLow.isNotEmpty && u == idLow)) {
+        selfEmp = e;
+        break;
+      }
+    }
+    final selfProfile = selfEmp?['profile_data'] is Map
+        ? Map<String, dynamic>.from(selfEmp!['profile_data'] as Map)
+        : const <String, dynamic>{};
+    final selfLocation = (selfEmp?['workLocation'] ??
+            selfEmp?['work_location'] ??
+            selfEmp?['branch'] ??
+            selfEmp?['location'] ??
+            selfProfile['workLocation'] ??
+            selfProfile['branch'] ??
+            '')
+        .toString()
+        .trim();
+    final selfWeeklyOff = selfEmp?['weekly_off'] ??
+        selfEmp?['weeklyOff'] ??
+        selfProfile['weeklyOff'] ??
+        (selfProfile['shiftDetails'] is Map
+            ? (selfProfile['shiftDetails'] as Map)['weeklyOff']
+            : null);
+    final joinIso = normalizeCalendarDateOnly(
+      selfEmp?['joiningDate'] ??
+          selfEmp?['joining_date'] ??
+          selfProfile['joiningDate'],
+    );
+
+    final holidayMap = buildHolidayMapForRange(
+      holidays: holidays,
+      employeeLocation: selfLocation,
+      fromIso: monthStart,
+      toIso: todayIso,
+    );
+
     var count = 0;
     for (var day = 1; day <= now.day; day++) {
       final d = DateTime(now.year, now.month, day);
-      if (d.weekday != DateTime.sunday) count++;
+      final dIso = '${now.year}-$mPad-${day.toString().padLeft(2, '0')}';
+      if (joinIso != null && dIso.compareTo(joinIso) < 0) continue;
+      if (holidayMap.containsKey(dIso)) continue;
+      if (PayrollCalculator.isDateWeeklyOff(d, selfWeeklyOff, weeklySchedules)) {
+        continue;
+      }
+      count++;
     }
-    return count < myPresentDays ? myPresentDays : (count == 0 ? 1 : count);
+    final minExpected = myPresentDays.ceil();
+    return count < minExpected ? minExpected : (count == 0 ? 1 : count);
   }();
 
   late final List<DailyOvertimeEntry> _myOvertimeEntries = () {

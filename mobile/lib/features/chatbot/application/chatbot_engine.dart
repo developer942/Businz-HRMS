@@ -1,6 +1,8 @@
 import 'package:intl/intl.dart';
 
 import '../../../core/utils/employee_filters.dart';
+import '../../../core/utils/holiday_matcher.dart';
+import '../../../core/utils/payroll_calculator.dart';
 import '../../shared/data/hrms_repository.dart';
 
 enum ChatSender { user, assistant }
@@ -558,6 +560,8 @@ class ChatBotEngine {
           .fetchAttendanceRange(fromIso: dateIso, toIso: dateIso)
           .catchError((_) => <Map<String, dynamic>>[]),
       repository.leaves().catchError((_) => <Map<String, dynamic>>[]),
+      repository.holidays().catchError((_) => <Map<String, dynamic>>[]),
+      repository.weeklySchedules().catchError((_) => <Map<String, dynamic>>[]),
     ]);
 
     final activeStaff = excludeCeoEmployees(
@@ -565,6 +569,9 @@ class ChatBotEngine {
     );
     final attRows = results[1] as List<Map<String, dynamic>>;
     final leaveRows = results[2] as List<Map<String, dynamic>>;
+    final holidays = results[3] as List<Map<String, dynamic>>;
+    final weeklySchedules = results[4] as List<Map<String, dynamic>>;
+    final targetDate = DateTime.tryParse(dateIso);
 
     // Map attendance rows by BOTH employee code and UUID (lowercased)
     final attByKey = <String, Map<String, dynamic>>{};
@@ -612,6 +619,46 @@ class ChatBotEngine {
       final codeKey = code.toLowerCase();
       final uuidKey = uuid.toLowerCase();
 
+      final empMeta = emp['profile_data'] is Map
+          ? Map<String, dynamic>.from(emp['profile_data'] as Map)
+          : const <String, dynamic>{};
+      final empJoinIso = normalizeCalendarDateOnly(
+        emp['joiningDate'] ?? emp['joining_date'] ?? empMeta['joiningDate'],
+      );
+      final empExitIso = normalizeCalendarDateOnly(
+        emp['exitDate'] ?? emp['exit_date'] ?? empMeta['exitDate'],
+      );
+      if (empJoinIso != null && dateIso.compareTo(empJoinIso) < 0) continue;
+      if (empExitIso != null && dateIso.compareTo(empExitIso) > 0) continue;
+
+      final empLocation = (emp['workLocation'] ??
+              emp['work_location'] ??
+              emp['branch'] ??
+              emp['location'] ??
+              empMeta['workLocation'] ??
+              empMeta['branch'] ??
+              '')
+          .toString()
+          .trim();
+      final empWeeklyOff = emp['weekly_off'] ??
+          emp['weeklyOff'] ??
+          empMeta['weeklyOff'] ??
+          (empMeta['shiftDetails'] is Map
+              ? (empMeta['shiftDetails'] as Map)['weeklyOff']
+              : null);
+      final isHoliday = findHolidayForDate(
+            holidays,
+            dateIso,
+            employeeLocation: empLocation,
+          ) !=
+          null;
+      final isWeekOff = targetDate != null &&
+          PayrollCalculator.isDateWeeklyOff(
+            targetDate,
+            empWeeklyOff,
+            weeklySchedules,
+          );
+
       final rec = attByKey[codeKey] ?? attByKey[uuidKey];
       final hasLeave =
           onLeaveKeys.contains(codeKey) || onLeaveKeys.contains(uuidKey);
@@ -627,12 +674,18 @@ class ChatBotEngine {
         );
         final sub = code.isNotEmpty ? '$code • $dept' : dept;
 
-        if (st == 'absent') {
+        if (st == 'holiday' || st == 'week off' || st == 'weekly off') {
+          // Off-day row — neither Present nor Absent
+          continue;
+        } else if (st == 'absent') {
           absent.add(ChatListItem(title: name, subtitle: sub, status: 'Absent'));
-        } else if (st == 'leave' || st == 'on leave') {
+        } else if (st.contains('leave')) {
           onLeave.add(
             ChatListItem(title: name, subtitle: sub, status: 'On Leave'),
           );
+        } else if (st.contains('miss')) {
+          // Missing Punch without verified check-in is not counted as on-time Present
+          continue;
         } else if (st == 'late' || lateSt.contains('late')) {
           lateList.add(
             ChatListItem(
@@ -650,6 +703,9 @@ class ChatBotEngine {
             ),
           );
         }
+      } else if (isHoliday || isWeekOff) {
+        // Company Holiday or employee Weekly Off — never mark Absent!
+        continue;
       } else if (hasLeave) {
         onLeave.add(
           ChatListItem(

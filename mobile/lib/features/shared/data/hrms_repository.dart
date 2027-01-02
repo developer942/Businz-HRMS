@@ -36,11 +36,11 @@ class HrmsRepository {
   final Map<String, Future<dynamic>> _inFlight = {};
   String? _resolvedAttendanceColumns;
 
-  static const _cacheTtl = Duration(minutes: 2);
-  static const _longCacheTtl = Duration(minutes: 10);
-  static const _payrollCacheTtl = Duration(seconds: 60);
-  static const _leaveBalanceCacheTtl = Duration(seconds: 45);
-  static const _shortHomeCacheTtl = Duration(seconds: 15);
+  static const _cacheTtl = Duration(seconds: 30);
+  static const _longCacheTtl = Duration(seconds: 30);
+  static const _payrollCacheTtl = Duration(seconds: 30);
+  static const _leaveBalanceCacheTtl = Duration(seconds: 20);
+  static const _shortHomeCacheTtl = Duration(seconds: 10);
 
   Future<T> _dedupe<T>(String key, Future<T> Function() loader) {
     final existing = _inFlight[key];
@@ -169,8 +169,9 @@ class HrmsRepository {
 
   Future<Map<String, dynamic>> permissions() => _api.get('/rbac');
 
-  Future<Map<String, dynamic>> companyInfo() async {
-    if (_companyInfoCache != null &&
+  Future<Map<String, dynamic>> companyInfo({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _companyInfoCache != null &&
         _companyInfoCacheAt != null &&
         DateTime.now().difference(_companyInfoCacheAt!) < _longCacheTtl) {
       return _companyInfoCache!;
@@ -217,8 +218,9 @@ class HrmsRepository {
   // Attendance & Corrections
   // ---------------------------------------------------------------------------
 
-  Future<Map<String, dynamic>> attendanceSummary() {
-    if (_attendanceSummaryCache != null &&
+  Future<Map<String, dynamic>> attendanceSummary({bool forceRefresh = false}) {
+    if (!forceRefresh &&
+        _attendanceSummaryCache != null &&
         _attendanceSummaryCacheAt != null &&
         DateTime.now().difference(_attendanceSummaryCacheAt!) <
             _shortHomeCacheTtl) {
@@ -232,10 +234,15 @@ class HrmsRepository {
     });
   }
 
-  Future<Map<String, dynamic>> shiftStatus(String employeeId) {
+  Future<Map<String, dynamic>> shiftStatus(
+    String employeeId, {
+    bool forceRefresh = false,
+  }) {
     final key = employeeId.trim().toLowerCase();
     final hit = _shiftStatusCache[key];
-    if (hit != null && DateTime.now().difference(hit.at) < _shortHomeCacheTtl) {
+    if (!forceRefresh &&
+        hit != null &&
+        DateTime.now().difference(hit.at) < _shortHomeCacheTtl) {
       return Future<Map<String, dynamic>>.value(hit.data);
     }
     return _dedupe<Map<String, dynamic>>('shift_status:$key', () async {
@@ -529,10 +536,14 @@ class HrmsRepository {
           'employeeId': employeeId,
       });
 
-  Future<Map<String, dynamic>> leaveBalances(String employeeId) async {
+  Future<Map<String, dynamic>> leaveBalances(
+    String employeeId, {
+    bool forceRefresh = false,
+  }) async {
     final cacheKey = employeeId.trim().toLowerCase();
     final cached = _leaveBalanceCache[cacheKey];
-    if (cached != null &&
+    if (!forceRefresh &&
+        cached != null &&
         DateTime.now().difference(cached.at) < _leaveBalanceCacheTtl) {
       return cached.data;
     }
@@ -861,8 +872,11 @@ class HrmsRepository {
     return res;
   }
 
-  Future<List<Map<String, dynamic>>> holidays() async {
-    if (_holidaysCache != null &&
+  Future<List<Map<String, dynamic>>> holidays({
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh &&
+        _holidaysCache != null &&
         _holidaysCacheAt != null &&
         DateTime.now().difference(_holidaysCacheAt!) < _longCacheTtl) {
       return _holidaysCache!;
@@ -875,11 +889,9 @@ class HrmsRepository {
     if (rows.isNotEmpty) {
       final val = rows.first['setting_val'];
       final extracted = _flattenHolidays(val);
-      if (extracted.isNotEmpty) {
-        _holidaysCache = extracted;
-        _holidaysCacheAt = DateTime.now();
-        return extracted;
-      }
+      _holidaysCache = extracted;
+      _holidaysCacheAt = DateTime.now();
+      return extracted;
     }
     final legacy = await gatewayList(
       'company_settings',
@@ -892,11 +904,16 @@ class HrmsRepository {
       _holidaysCacheAt = DateTime.now();
       return extracted;
     }
+    _holidaysCache = const [];
+    _holidaysCacheAt = DateTime.now();
     return const [];
   }
 
-  Future<List<Map<String, dynamic>>> weeklySchedules() async {
-    if (_weeklySchedulesCache != null &&
+  Future<List<Map<String, dynamic>>> weeklySchedules({
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh &&
+        _weeklySchedulesCache != null &&
         _weeklySchedulesCacheAt != null &&
         DateTime.now().difference(_weeklySchedulesCacheAt!) < _longCacheTtl) {
       return _weeklySchedulesCache!;
@@ -915,6 +932,8 @@ class HrmsRepository {
       _weeklySchedulesCacheAt = DateTime.now();
       return list;
     }
+    _weeklySchedulesCache = const [];
+    _weeklySchedulesCacheAt = DateTime.now();
     return const [];
   }
 
@@ -1421,16 +1440,12 @@ class HrmsRepository {
           Map<String, dynamic>.from(bundle['company_info'] as Map);
       _companyInfoCacheAt = DateTime.now();
     }
-    final extractedHolidays = _flattenHolidays(bundle['holiday_policies_data']);
-    if (extractedHolidays.isNotEmpty) {
-      _holidaysCache = extractedHolidays;
+    if (bundle.containsKey('holiday_policies_data')) {
+      _holidaysCache = _flattenHolidays(bundle['holiday_policies_data']);
       _holidaysCacheAt = DateTime.now();
-    } else {
-      final legacyHolidays = _flattenHolidays(bundle['holiday_calendar']);
-      if (legacyHolidays.isNotEmpty) {
-        _holidaysCache = legacyHolidays;
-        _holidaysCacheAt = DateTime.now();
-      }
+    } else if (bundle.containsKey('holiday_calendar')) {
+      _holidaysCache = _flattenHolidays(bundle['holiday_calendar']);
+      _holidaysCacheAt = DateTime.now();
     }
 
     if (bundle['weekly_schedules_data'] is List) {
@@ -2034,8 +2049,10 @@ class HrmsRepository {
             .toList(growable: false)
         : const <Map<String, dynamic>>[];
 
-    final allHolidays = _holidaysCache ??
-        _flattenHolidays(settingsBundle['holiday_policies_data']);
+    final allHolidays = settingsBundle.containsKey('holiday_policies_data')
+        ? _flattenHolidays(settingsBundle['holiday_policies_data'])
+        : (_holidaysCache ??
+            _flattenHolidays(settingsBundle['holiday_calendar']));
     final holidayDates = _expandPaidHolidayDates(allHolidays);
 
     final empById = <String, Map<String, dynamic>>{};

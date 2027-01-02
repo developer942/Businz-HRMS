@@ -104,9 +104,15 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
   Future<void> _handleAppResumed() async {
     if (!mounted) return;
+    // Clear short-lived repository caches so changes saved on Web (holidays,
+    // week-offs, shifts, policies, employees) appear immediately on resume.
+    ref.read(hrmsRepositoryProvider).invalidateCache();
+    ref.read(attendanceSyncTickProvider.notifier).state++;
     await ref
         .read(authControllerProvider.notifier)
         .refreshEntitlements(force: true);
+    if (!mounted) return;
+    await ref.read(authControllerProvider.notifier).refreshSessionUser();
     if (!mounted) return;
     await _resumeActiveTrackingFieldIfNeeded(force: true);
   }
